@@ -1,0 +1,7 @@
+# Copy to .dev.vars and fill in real values (never commit .dev.vars)
+# LIVE_MODE: "on"/"off", the kill switch
+LIVE_MODE="off"
+# Replace with the real Ember API base URL
+EMBER_BASE_URL="https://your-ember-base-url.example"
+EMBER_API_KEY=""
+ACCESS_CODE=""

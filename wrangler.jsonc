@@ -4,6 +4,18 @@
   "compatibility_date": "2026-11-01",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"],
   },
+  "vars": {
+    "LIVE_MODE": "off",
+    "EMBER_BASE_URL": "https://api.example.com",
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "BUDGET", "class_name": "BudgetDO" }],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BudgetDO"] },
+  ],
 }

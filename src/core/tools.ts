@@ -1,0 +1,116 @@
+import {
+  TOOL_ASK_CLARIFICATION_DESCRIPTION,
+  TOOL_ASK_CLARIFICATION_PARAM_OPTIONS_DESCRIPTION,
+  TOOL_ASK_CLARIFICATION_PARAM_QUESTION_DESCRIPTION,
+  TOOL_EDIT_TEMPLATE_DESCRIPTION,
+  TOOL_EDIT_TEMPLATE_PARAM_EDITS_DESCRIPTION,
+  TOOL_EDIT_TEMPLATE_PARAM_FIND_DESCRIPTION,
+  TOOL_EDIT_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
+  TOOL_EDIT_TEMPLATE_PARAM_REPLACE_DESCRIPTION,
+  TOOL_EDIT_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
+  TOOL_REPLY_DESCRIPTION,
+  TOOL_REPLY_PARAM_MESSAGE_DESCRIPTION,
+} from "./prompts";
+
+export type EmberTool = {
+  type: "function";
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  strict: false;
+};
+
+export function buildEditTools(): EmberTool[] {
+  return [
+    {
+      type: "function",
+      name: "edit_template",
+      description: TOOL_EDIT_TEMPLATE_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {
+          edits: {
+            type: "array",
+            description: TOOL_EDIT_TEMPLATE_PARAM_EDITS_DESCRIPTION,
+            items: {
+              type: "object",
+              properties: {
+                find: {
+                  type: "string",
+                  description: TOOL_EDIT_TEMPLATE_PARAM_FIND_DESCRIPTION,
+                },
+                replace: {
+                  type: "string",
+                  description: TOOL_EDIT_TEMPLATE_PARAM_REPLACE_DESCRIPTION,
+                },
+              },
+              required: ["find", "replace"],
+              additionalProperties: false,
+            },
+          },
+          summary: {
+            type: "string",
+            description: TOOL_EDIT_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
+          },
+          images: {
+            type: "array",
+            description: TOOL_EDIT_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["name", "description"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["edits", "summary"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+    {
+      type: "function",
+      name: "ask_clarification",
+      description: TOOL_ASK_CLARIFICATION_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {
+          question: {
+            type: "string",
+            description: TOOL_ASK_CLARIFICATION_PARAM_QUESTION_DESCRIPTION,
+          },
+          options: {
+            type: "array",
+            minItems: 2,
+            maxItems: 4,
+            description: TOOL_ASK_CLARIFICATION_PARAM_OPTIONS_DESCRIPTION,
+            items: { type: "string" },
+          },
+        },
+        required: ["question"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+    {
+      type: "function",
+      name: "reply",
+      description: TOOL_REPLY_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {
+          message: {
+            type: "string",
+            description: TOOL_REPLY_PARAM_MESSAGE_DESCRIPTION,
+          },
+        },
+        required: ["message"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+  ];
+}
