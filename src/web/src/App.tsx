@@ -7,7 +7,16 @@ import {
   validateTemplate,
 } from "../../core/liquid";
 import type { Template } from "../../core/types";
-import { captureSlip } from "./captureSlip";
+import { captureSlip, measureSlipHeight } from "./captureSlip";
+import {
+  createSavedTemplate,
+  entryToImages,
+  entryToTemplate,
+  loadSavedTemplates,
+  updateSavedTemplate,
+  upsertSavedTemplate,
+  type SavedTemplate,
+} from "./savedTemplates";
 
 const PAPER_PX: Record<Template["paper"], { w: number; h: number }> = {
   letter: { w: 816, h: 1056 },
@@ -156,6 +165,8 @@ function useRenderedHtml(source: string, orderId: string, imageNames: string[] =
   return { html, error };
 }
 
+const MAX_PREVIEW_PAGES = 4;
+
 export function SlipPreview({
   html,
   paper,
@@ -167,6 +178,7 @@ export function SlipPreview({
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -178,15 +190,43 @@ export function SlipPreview({
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    if (!html) {
+      setContentHeight(null);
+      return;
+    }
+    let cancelled = false;
+    setContentHeight(null);
+    measureSlipHeight(html, paper)
+      .then((height) => {
+        if (!cancelled) setContentHeight(height);
+      })
+      .catch(() => {
+        if (!cancelled) setContentHeight(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [html, paper]);
+
   const dims = PAPER_PX[paper];
   const scale = width > 0 ? Math.min(1, width / dims.w) : 0;
+  const pages =
+    contentHeight === null
+      ? 1
+      : Math.min(MAX_PREVIEW_PAGES, Math.max(1, Math.ceil(contentHeight / dims.h)));
+  const previewHeight = pages * dims.h;
 
   return (
     <div ref={wrapRef} className="slip-wrap">
       {width > 0 && (
         <div
           className="slip-frame"
-          style={{ width: dims.w * scale, height: dims.h * scale }}
+          style={{
+            width: dims.w * scale,
+            height: previewHeight * scale,
+            position: "relative",
+          }}
         >
           <iframe
             title={title}
@@ -195,13 +235,30 @@ export function SlipPreview({
             srcDoc={html}
             style={{
               width: dims.w,
-              height: dims.h,
+              height: previewHeight,
               transform: `scale(${scale})`,
               transformOrigin: "top left",
               border: "1px solid #ccc",
               background: "#fff",
             }}
           />
+          {pages > 1 &&
+            Array.from({ length: pages - 1 }, (_, index) => index + 1).map(
+              (n) => (
+                <div
+                  key={n}
+                  aria-hidden="true"
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: dims.h * n * scale,
+                    width: "100%",
+                    borderTop: "2px dashed #e11d48",
+                    pointerEvents: "none",
+                  }}
+                />
+              ),
+            )}
         </div>
       )}
     </div>
@@ -228,6 +285,14 @@ export function App() {
   const [review, setReview] = useState<Review | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const [savedTemplates, setSavedTemplates] = useState<SavedTemplate[]>(() =>
+    loadSavedTemplates(),
+  );
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const [defaultSaveName, setDefaultSaveName] = useState("");
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [saveNameError, setSaveNameError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -372,23 +437,116 @@ export function App() {
     [accessCode, sendDisabled, workingTemplate, workingImages],
   );
 
-  const showSaveToast = () => {
-    setToast("Saved ✓");
+  const showToast = (message: string) => {
+    setToast(message);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2000);
   };
 
+  const showSaveToast = () => showToast("Saved ✓");
+
+  const showSaveErrorToast = () =>
+    showToast("Couldn't save: your browser's storage is full.");
+
+  useEffect(() => {
+    if (screen === "start") {
+      setSavedTemplates(loadSavedTemplates());
+    }
+  }, [screen]);
+
+  const onSaveClick = () => {
+    if (savedId !== null) {
+      const existing = loadSavedTemplates().find((e) => e.id === savedId);
+      if (!existing) {
+        // Saved entry no longer exists; fall back to first-save flow.
+        setSaveName(defaultSaveName || workingTemplate.name);
+        setSaveNameError(null);
+        setSaveModalOpen(true);
+        return;
+      }
+      const updated = updateSavedTemplate(
+        existing,
+        workingTemplate,
+        workingImages,
+      );
+      if (!upsertSavedTemplate(updated)) {
+        showSaveErrorToast();
+        return;
+      }
+      setSavedTemplates(loadSavedTemplates());
+      showSaveToast();
+      setScreen("start");
+      return;
+    }
+    setSaveName(defaultSaveName || workingTemplate.name);
+    setSaveNameError(null);
+    setSaveModalOpen(true);
+  };
+
+  const confirmFirstSave = () => {
+    const name = saveName.trim();
+    if (name.length < 1 || name.length > 60) {
+      setSaveNameError("Name must be 1 to 60 characters.");
+      return;
+    }
+    const entry = createSavedTemplate(name, workingTemplate, workingImages);
+    if (!upsertSavedTemplate(entry)) {
+      setSaveModalOpen(false);
+      showSaveErrorToast();
+      return;
+    }
+    setSavedId(entry.id);
+    setSavedTemplates(loadSavedTemplates());
+    setSaveModalOpen(false);
+    setSaveName("");
+    setSaveNameError(null);
+    showSaveToast();
+    setScreen("start");
+  };
+
+  const cancelFirstSave = () => {
+    setSaveModalOpen(false);
+    setSaveName("");
+    setSaveNameError(null);
+  };
+
+  useEffect(() => {
+    if (!saveModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cancelFirstSave();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveModalOpen]);
+
   const startWith = (template: Template) => {
     setWorkingTemplate(template);
     setWorkingImages([]);
+    setSavedId(null);
+    setDefaultSaveName(`${template.name} (edited)`);
+    setReview(null);
+    setScreen("editor");
+  };
+
+  const startWithSaved = (entry: SavedTemplate) => {
+    setWorkingTemplate(entryToTemplate(entry));
+    setWorkingImages(entryToImages(entry));
+    setSavedId(entry.id);
+    setDefaultSaveName(entry.name);
     setReview(null);
     setScreen("editor");
   };
 
   const keepProposal = () => {
     if (!review) return;
+    const wasReference = review.referenceImage !== undefined;
     setWorkingTemplate(review.proposal);
     setWorkingImages(review.images);
+    if (wasReference) {
+      setSavedId(null);
+      setDefaultSaveName(review.proposal.name);
+    }
     setReview(null);
     setScreen("editor");
   };
@@ -552,7 +710,7 @@ export function App() {
             </label>
           )}
           {screen === "editor" && (
-            <button type="button" onClick={showSaveToast}>
+            <button type="button" onClick={onSaveClick}>
               Save
             </button>
           )}
@@ -562,7 +720,7 @@ export function App() {
 
       {screen === "start" && (
         <section>
-          <h2 className="screen-title">Pick a packing slip to start</h2>
+          <h2 className="screen-title">Built-in templates</h2>
           <div className="cards">
             {templates.map((t) => (
               <StartCard
@@ -618,6 +776,21 @@ export function App() {
               {refNotice && <p className="validation bad">{refNotice}</p>}
             </div>
           </div>
+          <h2 className="screen-title">Your Templates</h2>
+          {savedTemplates.length === 0 ? (
+            <p className="empty-note">Templates you customize and save show up here.</p>
+          ) : (
+            <div className="cards">
+              {savedTemplates.map((entry) => (
+                <SavedCard
+                  key={entry.id}
+                  entry={entry}
+                  orderId={orderId}
+                  onPick={() => startWithSaved(entry)}
+                />
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -653,6 +826,63 @@ export function App() {
           onDiscard={discardProposal}
         />
       )}
+
+      {saveModalOpen && (
+        <div
+          className="modal-overlay"
+          onClick={cancelFirstSave}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") cancelFirstSave();
+          }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Save template"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="modal-title">Name your template</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                confirmFirstSave();
+              }}
+            >
+              <label className="modal-label" htmlFor="save-template-name">
+                Name
+              </label>
+              <input
+                id="save-template-name"
+                className="modal-input"
+                type="text"
+                value={saveName}
+                autoFocus
+                onChange={(e) => {
+                  setSaveName(e.target.value);
+                  if (saveNameError) setSaveNameError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") cancelFirstSave();
+                }}
+              />
+              {saveNameError && <p className="validation bad">{saveNameError}</p>}
+              <div className="modal-actions">
+                <button type="submit">Save</button>
+                <button
+                  type="button"
+                  onClick={cancelFirstSave}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") cancelFirstSave();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
@@ -673,6 +903,27 @@ function StartCard({
       <span className="card-paper">{template.paper === "letter" ? "Letter" : "4×6"}</span>
       <span className="card-thumb">
         <SlipPreview html={html} paper={template.paper} title={`${template.name} preview`} />
+      </span>
+    </button>
+  );
+}
+
+function SavedCard({
+  entry,
+  orderId,
+  onPick,
+}: {
+  entry: SavedTemplate;
+  orderId: string;
+  onPick: () => void;
+}) {
+  const { html } = useRenderedHtml(entry.source, orderId, entry.images);
+  return (
+    <button type="button" className="card" onClick={onPick}>
+      <span className="card-name">{entry.name}</span>
+      <span className="card-paper">{entry.paper === "letter" ? "Letter" : "4×6"}</span>
+      <span className="card-thumb">
+        <SlipPreview html={html} paper={entry.paper} title={`${entry.name} preview`} />
       </span>
     </button>
   );

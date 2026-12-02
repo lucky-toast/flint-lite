@@ -44,11 +44,68 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+/**
+ * Render the slip HTML in an off-screen iframe at the paper's width and
+ * return the document's full content height. The iframe is sandboxed with
+ * allow-same-origin (and no allow-scripts), is removed before returning.
+ */
+export async function measureSlipHeight(
+  html: string,
+  paper: Template["paper"],
+): Promise<number> {
+  const dims = PAPER_PX[paper];
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("sandbox", "allow-same-origin");
+  iframe.title = "Slip measure";
+  iframe.style.position = "fixed";
+  iframe.style.left = "-10000px";
+  iframe.style.top = "0";
+  iframe.style.width = `${dims.w}px`;
+  iframe.style.height = `${dims.h}px`;
+  iframe.style.border = "none";
+  iframe.srcdoc = html;
+  document.body.appendChild(iframe);
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      iframe.addEventListener("load", () => resolve(), { once: true });
+      iframe.addEventListener("error", () => reject(new Error("Slip measure failed to load")), {
+        once: true,
+      });
+    });
+
+    const doc = iframe.contentDocument;
+    if (!doc) throw new Error("Slip measure document unavailable");
+    // Wait for the slip's images to finish loading before measuring.
+    const images = Array.from(doc.images);
+    await Promise.all(
+      images.map(async (img) => {
+        if (img.complete && img.naturalWidth > 0) return;
+        await img.decode().catch(() => undefined);
+      }),
+    );
+
+    return Math.max(
+      doc.documentElement.scrollHeight,
+      doc.body?.scrollHeight ?? 0,
+    );
+  } finally {
+    iframe.remove();
+  }
+}
+
 export async function captureSlip(
   html: string,
   paper: Template["paper"],
 ): Promise<string> {
   const dims = PAPER_PX[paper];
+  const contentHeight = await measureSlipHeight(html, paper);
+  const pages = Math.min(
+    MAX_PAGES,
+    Math.max(1, Math.ceil(contentHeight / dims.h)),
+  );
+  const captureHeight = pages * dims.h;
+
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-same-origin");
   iframe.title = "Slip capture";
@@ -56,7 +113,7 @@ export async function captureSlip(
   iframe.style.left = "-10000px";
   iframe.style.top = "0";
   iframe.style.width = `${dims.w}px`;
-  iframe.style.height = `${dims.h}px`;
+  iframe.style.height = `${captureHeight}px`;
   iframe.style.border = "none";
   iframe.srcdoc = html;
   document.body.appendChild(iframe);
@@ -79,17 +136,6 @@ export async function captureSlip(
         await img.decode().catch(() => undefined);
       }),
     );
-
-    const contentHeight = Math.max(
-      doc.documentElement.scrollHeight,
-      doc.body?.scrollHeight ?? 0,
-    );
-    const pages = Math.min(
-      MAX_PAGES,
-      Math.max(1, Math.ceil(contentHeight / dims.h)),
-    );
-    const captureHeight = pages * dims.h;
-    iframe.style.height = `${captureHeight}px`;
 
     const dataUrl = await toPng(doc.documentElement, {
       width: dims.w,
