@@ -2,6 +2,7 @@ import type { EmberTool } from "./tools";
 
 export const EMBER_MODEL = "muse-ember-1.0";
 export const MAX_OUTPUT_TOKENS = 4000;
+export const REFERENCE_MAX_OUTPUT_TOKENS = 12000;
 
 const UNCACHED_INPUT_PER_M = 0.1;
 const CACHED_INPUT_PER_M = 0.004;
@@ -13,8 +14,12 @@ export type Usage = {
   outputTokens: number;
 };
 
+export type EmberContentPart =
+  | { type: "input_text"; text: string }
+  | { type: "input_image"; image_url: string };
+
 export type EmberInputItem =
-  | { type: "message"; role: "user"; content: string }
+  | { type: "message"; role: "user"; content: string | EmberContentPart[] }
   | { type: "function_call_output"; call_id: string; output: string };
 
 export type EmberCallerRequest = {
@@ -22,6 +27,7 @@ export type EmberCallerRequest = {
   input: EmberInputItem[];
   tools: EmberTool[];
   previousResponseId?: string;
+  maxOutputTokens?: number;
 };
 
 export type FunctionCallOutputItem = {
@@ -56,7 +62,7 @@ export function buildRequestBody(req: EmberCallerRequest): Record<string, unknow
     tool_choice: "auto",
     parallel_tool_calls: false,
     reasoning: { effort: "low" },
-    max_output_tokens: MAX_OUTPUT_TOKENS,
+    max_output_tokens: req.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
     store: true,
   };
   if (req.previousResponseId) {
@@ -76,10 +82,13 @@ export function costForUsage(usage: Usage | null): number {
   );
 }
 
-export function worstCaseCostUsd(bodyJson: string): number {
+export function worstCaseCostUsd(
+  bodyJson: string,
+  maxOutputTokens: number = MAX_OUTPUT_TOKENS,
+): number {
   const bodyBytes = new TextEncoder().encode(bodyJson).length;
   return (
-    (bodyBytes * UNCACHED_INPUT_PER_M + MAX_OUTPUT_TOKENS * OUTPUT_PER_M) /
+    (bodyBytes * UNCACHED_INPUT_PER_M + maxOutputTokens * OUTPUT_PER_M) /
     1_000_000
   );
 }

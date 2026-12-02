@@ -6,7 +6,7 @@ import type {
   EmberCallerRequest,
   EmberResponse,
 } from "../src/core/ember";
-import { runEditTurn, type TurnBudget, type TurnResult } from "../src/core/turn";
+import { runEditTurn, runReferenceTurn, type TurnBudget, type TurnResult } from "../src/core/turn";
 import type { Template } from "../src/core/types";
 
 const template: Template = templates[0]!;
@@ -364,6 +364,232 @@ const cases: TestCase[] = [
       assertEqual(budget.settleCount, 1, "caller error: budget settled once");
       assert(budget.reserved === 0, "caller error: reservations released");
       assertEqual(budget.spent, 0, "caller error: nothing spent on failed call");
+    },
+  },
+  {
+    name: "reference turn: create_template validates",
+    run: async () => {
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse(
+          "create_template",
+          { source: classicSource, name: "From Photo", summary: "Now matches your photo" },
+          "resp-ref-1",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runReferenceTurn({
+        shop,
+        image: "data:image/jpeg,abc",
+        paper: "letter",
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "template", "reference create: expected template result");
+      if (result.kind !== "template") throw new Error("unreachable");
+      assertEqual(result.source, classicSource, "reference create: source");
+      assertEqual(result.name, "From Photo", "reference create: name");
+      assertEqual(result.summary, "Now matches your photo", "reference create: summary");
+      assert(Array.isArray(result.images) && result.images.length === 0, "reference create: no images");
+      assertEqual(requests.length, 1, "reference create: one model call");
+      assertEqual(requests[0]?.maxOutputTokens, 12000, "reference create: max_output_tokens 12000");
+      const firstInput = requests[0]?.input[0];
+      assert(firstInput?.type === "message", "reference create: first input is a message");
+      if (firstInput?.type === "message" && Array.isArray(firstInput.content)) {
+        const imagePart = firstInput.content.find((p) => p.type === "input_image");
+        assert(imagePart !== undefined, "reference create: input contains input_image part");
+        if (imagePart?.type === "input_image") {
+          assertEqual(imagePart.image_url, "data:image/jpeg,abc", "reference create: image_url");
+        }
+      } else {
+        throw new Error("reference create: input content should be a parts array");
+      }
+      assertEqual(budget.settleCount, 1, "reference create: budget settled once");
+    },
+  },
+  {
+    name: "reference turn: undeclared assets.banner fails, then declared passes",
+    run: async () => {
+      const bannerSource = classicSource.replace(
+        "{{ assets.logo }}",
+        "{{ assets.banner }}",
+      );
+      assert(!bannerSource.includes("{{ assets.logo }}"), "fixture: banner source should drop logo ref");
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse(
+          "create_template",
+          { source: bannerSource, name: "Banner", summary: "with banner" },
+          "resp-banner-bad",
+          "call-banner-bad",
+        ),
+        functionCallResponse(
+          "create_template",
+          {
+            source: bannerSource,
+            name: "Banner",
+            summary: "with banner",
+            images: [{ name: "banner", description: "A banner image" }],
+          },
+          "resp-banner-good",
+          "call-banner-good",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runReferenceTurn({
+        shop,
+        image: "data:image/png,xyz",
+        paper: "4x6",
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "template", "banner retry: expected template result");
+      if (result.kind !== "template") throw new Error("unreachable");
+      assert(result.images.includes("banner"), "banner retry: declared image kept");
+      assertEqual(requests.length, 2, "banner retry: two model calls");
+      assertEqual(
+        requests[1]?.previousResponseId,
+        "resp-banner-bad",
+        "banner retry: chains previous_response_id",
+      );
+      assertEqual(budget.settleCount, 2, "banner retry: budget settled twice");
+    },
+  },
+  {
+    name: "reference turn: invalid image name is sent back and retried",
+    run: async () => {
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse(
+          "create_template",
+          {
+            source: classicSource,
+            name: "Bad Image",
+            summary: "bad image name",
+            images: [{ name: "Bad-Name", description: "oops" }],
+          },
+          "resp-img-bad",
+          "call-img-bad",
+        ),
+        functionCallResponse(
+          "create_template",
+          {
+            source: classicSource,
+            name: "Good Image",
+            summary: "good image name",
+            images: [{ name: "banner", description: "fine" }],
+          },
+          "resp-img-good",
+          "call-img-good",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runReferenceTurn({
+        shop,
+        image: "data:image/jpeg,abc",
+        paper: "letter",
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "template", "invalid image name: expected template after retry");
+      if (result.kind !== "template") throw new Error("unreachable");
+      assertEqual(requests.length, 2, "invalid image name: two model calls");
+      const retryInput = requests[1]?.input[0];
+      assert(
+        retryInput?.type === "function_call_output",
+        "invalid image name: retry sends function_call_output",
+      );
+      if (retryInput?.type === "function_call_output") {
+        assert(
+          retryInput.output.includes("Bad-Name"),
+          "invalid image name: feedback names the bad name",
+        );
+      }
+      assert(result.images.includes("banner"), "invalid image name: good image kept");
+      assert(!result.images.includes("Bad-Name"), "invalid image name: bad image dropped");
+    },
+  },
+  {
+    name: "reference turn: reject_reference returns rejected",
+    run: async () => {
+      const { caller } = scriptedCaller([
+        functionCallResponse(
+          "reject_reference",
+          { reason: "That is a receipt, not a packing slip." },
+          "resp-reject",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runReferenceTurn({
+        shop,
+        image: "data:image/jpeg,abc",
+        paper: "letter",
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "rejected", "reject_reference: expected rejected result");
+      if (result.kind === "rejected") {
+        assertEqual(
+          result.reason,
+          "That is a receipt, not a packing slip.",
+          "reject_reference: reason",
+        );
+      }
+      assertEqual(budget.settleCount, 1, "reject_reference: budget settled once");
+    },
+  },
+  {
+    name: "reference turn: text-only three times returns reply",
+    run: async () => {
+      const { caller, requests } = scriptedCaller([
+        textResponse("first", "resp-rt1"),
+        textResponse("second", "resp-rt2"),
+        textResponse("third", "resp-rt3"),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runReferenceTurn({
+        shop,
+        image: "data:image/jpeg,abc",
+        paper: "letter",
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "reply", "reference text-only: expected reply result");
+      if (result.kind === "reply") {
+        assertEqual(result.message, "third", "reference text-only: last text wins");
+      }
+      assertEqual(requests.length, 3, "reference text-only: three attempts");
+      assertEqual(budget.settleCount, 3, "reference text-only: budget settled every time");
+    },
+  },
+  {
+    name: "edit turn: images from a previous build are kept and merged",
+    run: async () => {
+      const { caller } = scriptedCaller([
+        functionCallResponse(
+          "edit_template",
+          {
+            edits: [{ find: "Thank you", replace: "Thanks" }],
+            summary: "kept images",
+            images: [{ name: "extra", description: "new image" }],
+          },
+          "resp-merge",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runEditTurn({
+        template,
+        shop,
+        request: "Warm it up",
+        images: ["banner"],
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "template", "edit merge: expected template result");
+      if (result.kind !== "template") throw new Error("unreachable");
+      assert(
+        result.images.includes("banner") && result.images.includes("extra"),
+        "edit merge: existing and new images merged",
+      );
+      assertEqual(result.images.length, 2, "edit merge: merged count");
+      assertEqual(result.images[0], "banner", "edit merge: existing image first");
     },
   },
   {

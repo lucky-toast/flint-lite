@@ -3,6 +3,7 @@ import {
   buildRequestBody,
   costForUsage,
   worstCaseCostUsd,
+  REFERENCE_MAX_OUTPUT_TOKENS,
   type EmberCaller,
   type EmberInputItem,
   type EmberResponse,
@@ -14,15 +15,18 @@ import {
   EDIT_INSTRUCTIONS,
   EDIT_RETRY_HINT,
   NUDGE_CALL_A_TOOL,
+  REFERENCE_INSTRUCTIONS,
+  REFERENCE_RETRY_HINT,
   VALIDATION_ERROR_FEEDBACK,
 } from "./prompts";
-import { buildEditTools } from "./tools";
+import { buildEditTools, buildReferenceTools } from "./tools";
 import type { Shop, Template } from "./types";
 
 export type TurnResult =
-  | { kind: "template"; source: string; summary: string }
+  | { kind: "template"; source: string; summary: string; name?: string; images: string[] }
   | { kind: "clarification"; question: string; options: string[] }
   | { kind: "reply"; message: string }
+  | { kind: "rejected"; reason: string }
   | { kind: "error"; message: string };
 
 export interface TurnBudget {
@@ -35,6 +39,9 @@ const TOO_BIG_MESSAGE =
   "That change is too big for one step. Try asking for something smaller.";
 const GENERIC_ERROR_MESSAGE =
   "Flint couldn't make that change cleanly. Try rewording it.";
+const REFERENCE_FAILED_MESSAGE =
+  "Flint couldn't build a slip from that image. Try a clearer picture or a different one.";
+const IMAGE_NAME_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const OUT_OF_BUDGET_MESSAGE = "Flint is out of budget. Try again later.";
 const MODEL_UNREACHABLE_MESSAGE =
   "Flint couldn't reach the model right now. Try again in a moment.";
@@ -44,12 +51,14 @@ export async function runEditTurn(args: {
   shop: Shop;
   request: string;
   tryAgain?: boolean;
+  images?: string[];
   caller: EmberCaller;
   budget: TurnBudget;
   logError?: (error: unknown) => void;
 }): Promise<TurnResult> {
   const { template, shop, request, caller, budget, logError } = args;
   const tryAgain = args.tryAgain ?? false;
+  const existingImages = args.images ?? [];
   const tools = buildEditTools();
 
   let previousResponseId: string | undefined;
@@ -156,6 +165,15 @@ export async function runEditTurn(args: {
         continue;
       }
 
+      const invalidName = findInvalidImageName(imageNames);
+      if (invalidName !== null) {
+        if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+        pendingInput = [
+          toolOutput(call, feedback(`Invalid image name "${invalidName}". Image names must be a lowercase letter, then lowercase letters, digits or _, at most 32 characters, and not "logo".`)),
+        ];
+        continue;
+      }
+
       const applied = applyEdits(template.source, edits);
       if (!applied.ok) {
         if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
@@ -163,14 +181,15 @@ export async function runEditTurn(args: {
         continue;
       }
 
-      const validation = validateTemplate(applied.source, shop, imageNames);
+      const mergedImages = mergeImageNames(existingImages, imageNames);
+      const validation = validateTemplate(applied.source, shop, mergedImages);
       if (!validation.ok) {
         if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
         pendingInput = [toolOutput(call, feedback(validation.error))];
         continue;
       }
 
-      return { kind: "template", source: applied.source, summary };
+      return { kind: "template", source: applied.source, summary, images: mergedImages };
     }
 
     if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
@@ -178,6 +197,139 @@ export async function runEditTurn(args: {
   }
 
   return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+}
+
+export async function runReferenceTurn(args: {
+  shop: Shop;
+  image: string;
+  paper: "letter" | "4x6";
+  message?: string;
+  tryAgain?: boolean;
+  caller: EmberCaller;
+  budget: TurnBudget;
+  logError?: (error: unknown) => void;
+}): Promise<TurnResult> {
+  const { shop, image, paper, caller, budget, logError } = args;
+  const message = args.message ?? "";
+  const tryAgain = args.tryAgain ?? false;
+  const tools = buildReferenceTools();
+  const maxOutputTokens = REFERENCE_MAX_OUTPUT_TOKENS;
+
+  let previousResponseId: string | undefined;
+  let pendingInput: EmberInputItem[] | null = null;
+
+  const firstInput: EmberInputItem[] = [
+    referenceUserMessage(image, paper, message, tryAgain),
+  ];
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const input = pendingInput ?? firstInput;
+
+    const body = buildRequestBody({
+      instructions: REFERENCE_INSTRUCTIONS,
+      input,
+      tools,
+      previousResponseId,
+      maxOutputTokens,
+    });
+    const reservationId = await budget.reserve(
+      worstCaseCostUsd(JSON.stringify(body), maxOutputTokens),
+    );
+    if (reservationId === null) {
+      return { kind: "error", message: OUT_OF_BUDGET_MESSAGE };
+    }
+
+    let response: EmberResponse;
+    try {
+      response = await caller({
+        instructions: REFERENCE_INSTRUCTIONS,
+        input,
+        tools,
+        previousResponseId,
+        maxOutputTokens,
+      });
+      await budget.settle(reservationId, costForUsage(response.usage));
+    } catch (err) {
+      await budget.settle(reservationId, 0);
+      logError?.(err);
+      return { kind: "error", message: MODEL_UNREACHABLE_MESSAGE };
+    }
+
+    if (response.status === "incomplete") {
+      return { kind: "error", message: TOO_BIG_MESSAGE };
+    }
+
+    previousResponseId = response.id;
+    const isLastAttempt = attempt === MAX_ATTEMPTS;
+
+    const call = findFunctionCall(response);
+    const text = findMessageText(response);
+
+    if (!call) {
+      if (text) {
+        if (isLastAttempt) return { kind: "reply", message: text };
+        pendingInput = [userMessage(NUDGE_CALL_A_TOOL)];
+        continue;
+      }
+      if (isLastAttempt) return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
+      pendingInput = [userMessage(feedback("The response was empty."))];
+      continue;
+    }
+
+    if (call.name === "reject_reference") {
+      const parsed = parseArguments(call.arguments);
+      const reason =
+        parsed && typeof parsed.reason === "string" ? parsed.reason : "";
+      if (reason) return { kind: "rejected", reason };
+      if (isLastAttempt) return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
+      pendingInput = [
+        toolOutput(call, feedback("The rejection was missing a reason.")),
+      ];
+      continue;
+    }
+
+    if (call.name === "create_template") {
+      const parsed = parseArguments(call.arguments);
+      const source =
+        parsed && typeof parsed.source === "string" ? parsed.source : "";
+      const name =
+        parsed && typeof parsed.name === "string" ? parsed.name : "";
+      const summary =
+        parsed && typeof parsed.summary === "string" ? parsed.summary : "";
+      const imageNames = parseImageNames(parsed);
+      if (!source || !name) {
+        if (isLastAttempt) return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
+        pendingInput = [
+          toolOutput(call, feedback("The template arguments were malformed.")),
+        ];
+        continue;
+      }
+
+      const invalidName = findInvalidImageName(imageNames);
+      if (invalidName !== null) {
+        if (isLastAttempt) return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
+        pendingInput = [
+          toolOutput(call, feedback(`Invalid image name "${invalidName}". Image names must be a lowercase letter, then lowercase letters, digits or _, at most 32 characters, and not "logo".`)),
+        ];
+        continue;
+      }
+
+      const images = mergeImageNames([], imageNames);
+      const validation = validateTemplate(source, shop, images);
+      if (!validation.ok) {
+        if (isLastAttempt) return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
+        pendingInput = [toolOutput(call, feedback(validation.error))];
+        continue;
+      }
+
+      return { kind: "template", source, summary, name, images };
+    }
+
+    if (isLastAttempt) return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
+    pendingInput = [toolOutput(call, feedback(`Unknown tool: ${call.name}`))];
+  }
+
+  return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
 }
 
 function userMessage(content: string): EmberInputItem {
@@ -265,6 +417,40 @@ function parseEdits(
     edits.push(item as { find: string; replace: string });
   }
   return edits;
+}
+
+function referenceUserMessage(
+  image: string,
+  paper: "letter" | "4x6",
+  message: string,
+  tryAgain: boolean,
+): EmberInputItem {
+  const parts = [`Paper: ${paper}`];
+  if (message) parts.push(`Seller's message: ${message}`);
+  if (tryAgain) parts.push(REFERENCE_RETRY_HINT);
+  return {
+    type: "message",
+    role: "user",
+    content: [
+      { type: "input_text", text: parts.join("\n") },
+      { type: "input_image", image_url: image },
+    ],
+  };
+}
+
+function findInvalidImageName(names: string[]): string | null {
+  for (const name of names) {
+    if (!IMAGE_NAME_PATTERN.test(name) || name === "logo") return name;
+  }
+  return null;
+}
+
+function mergeImageNames(existing: string[], declared: string[]): string[] {
+  const merged = [...existing];
+  for (const name of declared) {
+    if (!merged.includes(name)) merged.push(name);
+  }
+  return merged;
 }
 
 function parseImageNames(parsed: Record<string, unknown> | null): string[] {

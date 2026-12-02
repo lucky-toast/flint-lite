@@ -2,12 +2,19 @@ import {
   TOOL_ASK_CLARIFICATION_DESCRIPTION,
   TOOL_ASK_CLARIFICATION_PARAM_OPTIONS_DESCRIPTION,
   TOOL_ASK_CLARIFICATION_PARAM_QUESTION_DESCRIPTION,
+  TOOL_CREATE_TEMPLATE_DESCRIPTION,
+  TOOL_CREATE_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
+  TOOL_CREATE_TEMPLATE_PARAM_NAME_DESCRIPTION,
+  TOOL_CREATE_TEMPLATE_PARAM_SOURCE_DESCRIPTION,
+  TOOL_CREATE_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_EDITS_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_FIND_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_REPLACE_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
+  TOOL_REJECT_REFERENCE_DESCRIPTION,
+  TOOL_REJECT_REFERENCE_PARAM_REASON_DESCRIPTION,
   TOOL_REPLY_DESCRIPTION,
   TOOL_REPLY_PARAM_MESSAGE_DESCRIPTION,
 } from "./prompts";
@@ -108,6 +115,66 @@ export function buildEditTools(): EmberTool[] {
           },
         },
         required: ["message"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+  ];
+}
+
+export function buildReferenceTools(): EmberTool[] {
+  return [
+    {
+      type: "function",
+      name: "create_template",
+      description: TOOL_CREATE_TEMPLATE_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {
+          source: {
+            type: "string",
+            description: TOOL_CREATE_TEMPLATE_PARAM_SOURCE_DESCRIPTION,
+          },
+          name: {
+            type: "string",
+            description: TOOL_CREATE_TEMPLATE_PARAM_NAME_DESCRIPTION,
+          },
+          summary: {
+            type: "string",
+            description: TOOL_CREATE_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
+          },
+          images: {
+            type: "array",
+            description: TOOL_CREATE_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["name", "description"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["source", "name", "summary"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+    {
+      type: "function",
+      name: "reject_reference",
+      description: TOOL_REJECT_REFERENCE_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {
+          reason: {
+            type: "string",
+            description: TOOL_REJECT_REFERENCE_PARAM_REASON_DESCRIPTION,
+          },
+        },
+        required: ["reason"],
         additionalProperties: false,
       },
       strict: false,

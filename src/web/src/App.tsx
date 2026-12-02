@@ -24,7 +24,7 @@ type ChatMessage =
 
 type Status = { live: boolean; remainingUsd: number };
 
-type Review = { proposal: Template; summary: string; request: string };
+type Review = { proposal: Template; summary: string; request: string; images: string[]; referenceImage?: string; referenceMessage?: string };
 
 function readAccessCode(): string {
   const match = /#code=(.+)/.exec(window.location.hash);
@@ -49,16 +49,33 @@ function readAccessCode(): string {
   }
 }
 
-function useRenderedHtml(source: string, orderId: string): { html: string; error: string | null } {
+async function downscaleToJpeg(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const max = 1600;
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas unavailable");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
+function useRenderedHtml(source: string, orderId: string, imageNames: string[] = []): { html: string; error: string | null } {
   const [html, setHtml] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const key = imageNames.join(",");
 
   useEffect(() => {
     let cancelled = false;
     const order =
       shop.orders.find((o) => o.id === orderId) ?? shop.orders[0]!;
     setError(null);
-    renderTemplate(source, buildContext(shop, order))
+    renderTemplate(source, buildContext(shop, order, key ? key.split(",") : []))
       .then((out) => {
         if (!cancelled) setHtml(out);
       })
@@ -71,7 +88,7 @@ function useRenderedHtml(source: string, orderId: string): { html: string; error
     return () => {
       cancelled = true;
     };
-  }, [source, orderId]);
+  }, [source, orderId, key]);
 
   return { html, error };
 }
@@ -131,6 +148,12 @@ export function SlipPreview({
 export function App() {
   const [screen, setScreen] = useState<Screen>("start");
   const [workingTemplate, setWorkingTemplate] = useState<Template>(templates[0]!);
+  const [workingImages, setWorkingImages] = useState<string[]>([]);
+  const [refPaper, setRefPaper] = useState<Template["paper"]>("letter");
+  const [refMessage, setRefMessage] = useState("");
+  const [refBuilding, setRefBuilding] = useState(false);
+  const [refNotice, setRefNotice] = useState<string | null>(null);
+  const refFileRef = useRef<File | null>(null);
   const [orderId, setOrderId] = useState(shop.defaultOrderId);
   const [accessCode, setAccessCode] = useState(() => readAccessCode());
   const [accessDenied, setAccessDenied] = useState(false);
@@ -188,6 +211,7 @@ export function App() {
             template: workingTemplate,
             request: trimmed,
             tryAgain,
+            images: workingImages,
           }),
         });
         const data: unknown = await res.json().catch(() => null);
@@ -228,7 +252,7 @@ export function App() {
           return;
         }
         const result = data as
-          | { kind: "template"; source: string; summary: string }
+          | { kind: "template"; source: string; summary: string; name?: string; images?: string[] }
           | { kind: "clarification"; question: string; options: string[] }
           | { kind: "reply"; message: string }
           | { kind: "error"; message: string };
@@ -238,6 +262,7 @@ export function App() {
               proposal: { ...workingTemplate, source: result.source },
               summary: result.summary,
               request: trimmed,
+              images: result.images ?? workingImages,
             });
             setScreen("review");
             break;
@@ -280,7 +305,7 @@ export function App() {
         setThinking(false);
       }
     },
-    [accessCode, sendDisabled, workingTemplate],
+    [accessCode, sendDisabled, workingTemplate, workingImages],
   );
 
   const showSaveToast = () => {
@@ -291,6 +316,7 @@ export function App() {
 
   const startWith = (template: Template) => {
     setWorkingTemplate(template);
+    setWorkingImages([]);
     setReview(null);
     setScreen("editor");
   };
@@ -298,21 +324,123 @@ export function App() {
   const keepProposal = () => {
     if (!review) return;
     setWorkingTemplate(review.proposal);
+    setWorkingImages(review.images);
     setReview(null);
     setScreen("editor");
   };
 
   const discardProposal = () => {
+    const wasReference = review?.referenceImage !== undefined;
     setReview(null);
-    setScreen("editor");
+    setScreen(wasReference ? "start" : "editor");
   };
+
+  const buildReference = useCallback(
+    async (imageDataUrl: string, paper: Template["paper"], tryAgain: boolean, message = "") => {
+      if (accessCode === "" || refBuilding) return;
+      setRefBuilding(true);
+      setRefNotice(null);
+      try {
+        const res = await fetch("/api/reference", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Access-Code": accessCode,
+          },
+          body: JSON.stringify({ image: imageDataUrl, paper, tryAgain, message }),
+        });
+        const data: unknown = await res.json().catch(() => null);
+        const errText =
+          data &&
+          typeof data === "object" &&
+          typeof (data as { error?: unknown }).error === "string"
+            ? (data as { error: string }).error
+            : null;
+        if (res.status === 401) {
+          setAccessDenied(true);
+          setRefNotice("That access code didn't work. Ask for a fresh link and try again.");
+          return;
+        }
+        if (!res.ok) {
+          setRefNotice(errText ?? "Flint is unavailable right now. Try again in a bit.");
+          return;
+        }
+        const result = data as
+          | { kind: "template"; source: string; summary: string; name?: string; images?: string[] }
+          | { kind: "rejected"; reason: string }
+          | { kind: "reply"; message: string }
+          | { kind: "error"; message: string };
+        switch (result.kind) {
+          case "template":
+            setReview({
+              proposal: {
+                id: "built",
+                name: result.name ?? "Built",
+                builtIn: false,
+                paper,
+                source: result.source,
+              },
+              summary: result.summary,
+              request: "",
+              images: result.images ?? [],
+              referenceImage: imageDataUrl,
+              referenceMessage: message,
+            });
+            setScreen("review");
+            break;
+          case "rejected":
+            setRefNotice(result.reason);
+            break;
+          case "reply":
+            setRefNotice(result.message);
+            break;
+          case "error":
+            setRefNotice(result.message);
+            break;
+          default:
+            setRefNotice("Hmm, that answer didn't parse. Try again.");
+            break;
+        }
+      } catch {
+        setRefNotice("Couldn't reach Flint. Check your connection and try again.");
+      } finally {
+        setRefBuilding(false);
+      }
+    },
+    [accessCode, refBuilding],
+  );
 
   const tryAgainProposal = () => {
     if (!review) return;
+    if (review.referenceImage) {
+      const imageDataUrl = review.referenceImage;
+      const paper = review.proposal.paper;
+      const message = review.referenceMessage ?? "";
+      setReview(null);
+      setScreen("start");
+      void buildReference(imageDataUrl, paper, true, message);
+      return;
+    }
     const request = review.request;
     setReview(null);
     setScreen("editor");
     void send(request, { tryAgain: true });
+  };
+
+  const onReferenceFile = (file: File | null) => {
+    refFileRef.current = file;
+    setRefNotice(null);
+  };
+
+  const onBuildFromReference = async () => {
+    const file = refFileRef.current;
+    if (!file || accessCode === "" || refBuilding) return;
+    try {
+      const dataUrl = await downscaleToJpeg(file);
+      void buildReference(dataUrl, refPaper, false, refMessage);
+    } catch {
+      setRefNotice("That image couldn't be read. Try a different picture.");
+    }
   };
 
   return (
@@ -357,6 +485,46 @@ export function App() {
                 onPick={() => startWith(t)}
               />
             ))}
+            <div className="card ref-card">
+              <span className="card-name">Build from a reference image</span>
+              <span className="card-paper">Upload a packing slip you like</span>
+              <label className="ref-row">
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => onReferenceFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+              <label className="ref-row">
+                Paper
+                <select
+                  value={refPaper}
+                  onChange={(e) => setRefPaper(e.target.value as Template["paper"])}
+                >
+                  <option value="letter">Letter</option>
+                  <option value="4x6">4×6</option>
+                </select>
+              </label>
+              <label className="ref-row">
+                <textarea
+                  value={refMessage}
+                  onChange={(e) => setRefMessage(e.target.value.slice(0, 1000))}
+                  placeholder="Anything Flint should know? (optional)"
+                  maxLength={1000}
+                  rows={3}
+                />
+              </label>
+              <button
+                type="button"
+                className="ref-build"
+                disabled={accessCode === "" || refBuilding}
+                onClick={() => void onBuildFromReference()}
+              >
+                {refBuilding ? "Flint is building your slip…" : "Build"}
+              </button>
+              {refBuilding && <span>Flint is building your slip…</span>}
+              {refNotice && <p className="validation bad">{refNotice}</p>}
+            </div>
           </div>
         </section>
       )}
@@ -364,6 +532,7 @@ export function App() {
       {screen === "editor" && (
         <EditorScreen
           workingTemplate={workingTemplate}
+          workingImages={workingImages}
           orderId={orderId}
           messages={messages}
           input={input}
@@ -381,7 +550,10 @@ export function App() {
       {screen === "review" && review && (
         <ReviewScreen
           workingTemplate={workingTemplate}
+          workingImages={workingImages}
           proposal={review.proposal}
+          proposalImages={review.images}
+          referenceImage={review.referenceImage}
           summary={review.summary}
           orderId={orderId}
           onKeep={keepProposal}
@@ -416,6 +588,7 @@ function StartCard({
 
 function EditorScreen({
   workingTemplate,
+  workingImages,
   orderId,
   messages,
   input,
@@ -429,6 +602,7 @@ function EditorScreen({
   onChip,
 }: {
   workingTemplate: Template;
+  workingImages: string[];
   orderId: string;
   messages: ChatMessage[];
   input: string;
@@ -444,8 +618,9 @@ function EditorScreen({
   const { html, error: renderError } = useRenderedHtml(
     workingTemplate.source,
     orderId,
+    workingImages,
   );
-  const validation = validateTemplate(workingTemplate.source, shop);
+  const validation = validateTemplate(workingTemplate.source, shop, workingImages);
 
   return (
     <section className="editor">
@@ -538,7 +713,10 @@ function EditorScreen({
 
 function ReviewScreen({
   workingTemplate,
+  workingImages,
   proposal,
+  proposalImages,
+  referenceImage,
   summary,
   orderId,
   onKeep,
@@ -546,34 +724,44 @@ function ReviewScreen({
   onDiscard,
 }: {
   workingTemplate: Template;
+  workingImages: string[];
   proposal: Template;
+  proposalImages: string[];
+  referenceImage?: string;
   summary: string;
   orderId: string;
   onKeep: () => void;
   onTryAgain: () => void;
   onDiscard: () => void;
 }) {
-  const original = useRenderedHtml(workingTemplate.source, orderId);
-  const proposed = useRenderedHtml(proposal.source, orderId);
+  const original = useRenderedHtml(workingTemplate.source, orderId, workingImages);
+  const proposed = useRenderedHtml(proposal.source, orderId, proposalImages);
+  const isReference = referenceImage !== undefined;
 
   return (
     <section className="review">
-      <h2 className="screen-title">Review Flint's change</h2>
+      <h2 className="screen-title">{isReference ? "Review your new slip" : "Review Flint's change"}</h2>
       <p className="summary">{summary}</p>
       <div className="review-grid">
         <div className="review-column">
-          <h3>Current</h3>
-          <SlipPreview
-            html={original.html}
-            paper={workingTemplate.paper}
-            title="Original slip"
-          />
-          {original.error && (
-            <p className="validation bad">Render error: {original.error}</p>
+          <h3>{isReference ? "Reference" : "Current"}</h3>
+          {isReference ? (
+            <img src={referenceImage!} alt="Reference packing slip" style={{ width: "100%", display: "block" }} />
+          ) : (
+            <>
+              <SlipPreview
+                html={original.html}
+                paper={workingTemplate.paper}
+                title="Original slip"
+              />
+              {original.error && (
+                <p className="validation bad">Render error: {original.error}</p>
+              )}
+            </>
           )}
         </div>
         <div className="review-column">
-          <h3>Proposed</h3>
+          <h3>{isReference ? "Built slip" : "Proposed"}</h3>
           <SlipPreview
             html={proposed.html}
             paper={proposal.paper}

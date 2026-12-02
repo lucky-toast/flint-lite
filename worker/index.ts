@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { shop } from "../src/core/data/shop";
 import { createEmberCaller } from "../src/core/ember";
-import { runEditTurn } from "../src/core/turn";
+import { runEditTurn, runReferenceTurn } from "../src/core/turn";
 import type { Template } from "../src/core/types";
 
 type Env = {
@@ -121,6 +121,7 @@ type EditRequestBody = {
   template: Template;
   request: string;
   tryAgain: boolean;
+  images: string[];
 };
 
 function parseEditBody(body: unknown): EditRequestBody | null {
@@ -136,6 +137,9 @@ function parseEditBody(body: unknown): EditRequestBody | null {
   ) {
     return null;
   }
+  const images = Array.isArray(root.images)
+    ? (root.images as unknown[]).filter((i): i is string => typeof i === "string")
+    : [];
   return {
     template: {
       id: typeof template.id === "string" ? template.id : "working",
@@ -146,7 +150,43 @@ function parseEditBody(body: unknown): EditRequestBody | null {
     },
     request: root.request,
     tryAgain: root.tryAgain === true,
+    images,
   };
+}
+
+type ReferenceRequestBody = {
+  image: string;
+  paper: "letter" | "4x6";
+  message: string;
+  tryAgain: boolean;
+};
+
+const MAX_REFERENCE_MESSAGE_LENGTH = 1000;
+
+function parseReferenceBody(body: unknown): ReferenceRequestBody | null {
+  if (!body || typeof body !== "object") return null;
+  const root = body as Record<string, unknown>;
+  if (
+    typeof root.image !== "string" ||
+    (root.paper !== "letter" && root.paper !== "4x6")
+  ) {
+    return null;
+  }
+  const message = typeof root.message === "string" ? root.message : "";
+  return {
+    image: root.image,
+    paper: root.paper as "letter" | "4x6",
+    message,
+    tryAgain: root.tryAgain === true,
+  };
+}
+
+function isImageDataUrl(value: string): boolean {
+  const lower = value.toLowerCase();
+  return (
+    lower.startsWith("data:image/jpeg;base64,") ||
+    lower.startsWith("data:image/png;base64,")
+  );
 }
 
 export default {
@@ -206,6 +246,79 @@ export default {
         template: parsed.template,
         shop,
         request: parsed.request,
+        tryAgain: parsed.tryAgain,
+        images: parsed.images,
+        caller,
+        budget,
+        logError: (error) => console.error(error),
+      });
+      return Response.json(result);
+    }
+
+    if (url.pathname === "/api/reference" && request.method === "POST") {
+      const code = request.headers.get("X-Access-Code");
+      if (!env.ACCESS_CODE || !code || code !== env.ACCESS_CODE) {
+        return Response.json(
+          {
+            error:
+              "That access code doesn't look right. Check it and try again.",
+          },
+          { status: 401 },
+        );
+      }
+
+      const stub = budgetStub(env);
+      const remainingUsd = await stub.remainingUsd();
+      if (!isLive(env)) {
+        return Response.json(
+          { error: "Flint is offline right now. Try again later." },
+          { status: 503 },
+        );
+      }
+      if (remainingUsd <= 0) {
+        return Response.json(
+          { error: "Flint has used up its budget for this demo." },
+          { status: 503 },
+        );
+      }
+
+      const rawBody = await request.text().catch(() => "");
+      if (rawBody.length > 4 * 1024 * 1024) {
+        return Response.json(
+          { error: "That image is too large. Try a smaller picture." },
+          { status: 400 },
+        );
+      }
+      let jsonBody: unknown = null;
+      try {
+        jsonBody = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        jsonBody = null;
+      }
+      const parsed = parseReferenceBody(jsonBody);
+      if (parsed && parsed.message.length > MAX_REFERENCE_MESSAGE_LENGTH) {
+        return Response.json(
+          { error: "That message is a bit too long. Keep it under 1000 characters." },
+          { status: 400 },
+        );
+      }
+      if (!parsed || !isImageDataUrl(parsed.image)) {
+        return Response.json(
+          { error: "That image doesn't look right. Try a JPEG or PNG photo of a packing slip." },
+          { status: 400 },
+        );
+      }
+
+      const caller = createEmberCaller(env.EMBER_BASE_URL!, env.EMBER_API_KEY!);
+      const budget = {
+        reserve: (usd: number) => stub.reserve(usd),
+        settle: (id: string, usd: number) => stub.settle(id, usd),
+      };
+      const result = await runReferenceTurn({
+        shop,
+        image: parsed.image,
+        paper: parsed.paper,
+        message: parsed.message,
         tryAgain: parsed.tryAgain,
         caller,
         budget,
