@@ -176,3 +176,11 @@ export const TOOL_REJECT_REFERENCE_DESCRIPTION = "Use only when no packing-slip 
 
 // PROMPT: tool-reject_reference-reason-description
 export const TOOL_REJECT_REFERENCE_PARAM_REASON_DESCRIPTION = "One short, friendly line telling the seller why, and what file to try instead";
+
+// PROMPT: visual-check-instructions
+export const VISUAL_CHECK_INSTRUCTIONS = `${REFERENCE_INSTRUCTIONS.slice(0, REFERENCE_INSTRUCTIONS.lastIndexOf("\n\nHow to build:"))}
+
+How to check: You can't reject the reference at this step. The request shows the reference, the template you built from it, and a picture of that template as printed on the seller's paper for one example order (placeholder images show as grey "?" boxes; where it runs past a page, a dashed red line marks the page edge). Compare the picture with the reference, region by region: layout and positions, sizes, fonts, weights, colors, borders, spacing and what fills the page. Fix every difference you can with edit_template, editing the template exactly as written. If it already matches closely, call keep_template. Your edit is checked by rendering every example order; if it is rejected you will be told why, and the template stays unchanged.`;
+
+// PROMPT: tool-keep_template-description
+export const TOOL_KEEP_TEMPLATE_DESCRIPTION = "Keep your template as it is, because the picture already matches the reference closely.";

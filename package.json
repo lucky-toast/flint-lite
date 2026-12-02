@@ -11,6 +11,7 @@
     "check-turn": "tsx scripts/check-turn.ts"
   },
   "dependencies": {
+    "html-to-image": "^1.11.0",
     "liquidjs": "^10.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

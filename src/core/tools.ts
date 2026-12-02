@@ -13,6 +13,7 @@ import {
   TOOL_EDIT_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_REPLACE_DESCRIPTION,
   TOOL_EDIT_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
+  TOOL_KEEP_TEMPLATE_DESCRIPTION,
   TOOL_REJECT_REFERENCE_DESCRIPTION,
   TOOL_REJECT_REFERENCE_PARAM_REASON_DESCRIPTION,
   TOOL_REPLY_DESCRIPTION,
@@ -175,6 +176,72 @@ export function buildReferenceTools(): EmberTool[] {
           },
         },
         required: ["reason"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+  ];
+}
+
+export function buildVisualCheckTools(): EmberTool[] {
+  return [
+    {
+      type: "function",
+      name: "edit_template",
+      description: TOOL_EDIT_TEMPLATE_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {
+          edits: {
+            type: "array",
+            description: TOOL_EDIT_TEMPLATE_PARAM_EDITS_DESCRIPTION,
+            items: {
+              type: "object",
+              properties: {
+                find: {
+                  type: "string",
+                  description: TOOL_EDIT_TEMPLATE_PARAM_FIND_DESCRIPTION,
+                },
+                replace: {
+                  type: "string",
+                  description: TOOL_EDIT_TEMPLATE_PARAM_REPLACE_DESCRIPTION,
+                },
+              },
+              required: ["find", "replace"],
+              additionalProperties: false,
+            },
+          },
+          summary: {
+            type: "string",
+            description: TOOL_EDIT_TEMPLATE_PARAM_SUMMARY_DESCRIPTION,
+          },
+          images: {
+            type: "array",
+            description: TOOL_EDIT_TEMPLATE_PARAM_IMAGES_DESCRIPTION,
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["name", "description"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["edits", "summary"],
+        additionalProperties: false,
+      },
+      strict: false,
+    },
+    {
+      type: "function",
+      name: "keep_template",
+      description: TOOL_KEEP_TEMPLATE_DESCRIPTION,
+      parameters: {
+        type: "object",
+        properties: {},
+        required: [],
         additionalProperties: false,
       },
       strict: false,

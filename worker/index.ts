@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { shop } from "../src/core/data/shop";
 import { createEmberCaller } from "../src/core/ember";
-import { runEditTurn, runReferenceTurn } from "../src/core/turn";
+import { runEditTurn, runReferenceTurn, runVisualCheckTurn } from "../src/core/turn";
 import type { Template } from "../src/core/types";
 
 type Env = {
@@ -181,6 +181,41 @@ function parseReferenceBody(body: unknown): ReferenceRequestBody | null {
   };
 }
 
+type VisualCheckRequestBody = {
+  source: string;
+  paper: "letter" | "4x6";
+  images: string[];
+  referenceImage: string;
+  renderImage: string;
+  message: string;
+};
+
+function parseVisualCheckBody(body: unknown): VisualCheckRequestBody | null {
+  if (!body || typeof body !== "object") return null;
+  const root = body as Record<string, unknown>;
+  if (
+    typeof root.source !== "string" ||
+    root.source === "" ||
+    (root.paper !== "letter" && root.paper !== "4x6") ||
+    typeof root.referenceImage !== "string" ||
+    typeof root.renderImage !== "string"
+  ) {
+    return null;
+  }
+  const images = Array.isArray(root.images)
+    ? (root.images as unknown[]).filter((i): i is string => typeof i === "string")
+    : [];
+  const message = typeof root.message === "string" ? root.message : "";
+  return {
+    source: root.source,
+    paper: root.paper as "letter" | "4x6",
+    images,
+    referenceImage: root.referenceImage,
+    renderImage: root.renderImage,
+    message,
+  };
+}
+
 function isImageDataUrl(value: string): boolean {
   const lower = value.toLowerCase();
   return (
@@ -320,6 +355,84 @@ export default {
         paper: parsed.paper,
         message: parsed.message,
         tryAgain: parsed.tryAgain,
+        caller,
+        budget,
+        logError: (error) => console.error(error),
+      });
+      return Response.json(result);
+    }
+
+    if (url.pathname === "/api/visual-check" && request.method === "POST") {
+      const code = request.headers.get("X-Access-Code");
+      if (!env.ACCESS_CODE || !code || code !== env.ACCESS_CODE) {
+        return Response.json(
+          {
+            error:
+              "That access code doesn't look right. Check it and try again.",
+          },
+          { status: 401 },
+        );
+      }
+
+      const stub = budgetStub(env);
+      const remainingUsd = await stub.remainingUsd();
+      if (!isLive(env)) {
+        return Response.json(
+          { error: "Flint is offline right now. Try again later." },
+          { status: 503 },
+        );
+      }
+      if (remainingUsd <= 0) {
+        return Response.json(
+          { error: "Flint has used up its budget for this demo." },
+          { status: 503 },
+        );
+      }
+
+      const rawBody = await request.text().catch(() => "");
+      if (rawBody.length > 8 * 1024 * 1024) {
+        return Response.json(
+          { error: "That request is too large. Try again." },
+          { status: 400 },
+        );
+      }
+      let jsonBody: unknown = null;
+      try {
+        jsonBody = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        jsonBody = null;
+      }
+      const parsed = parseVisualCheckBody(jsonBody);
+      if (!parsed) {
+        return Response.json(
+          { error: "That request was missing the template or images." },
+          { status: 400 },
+        );
+      }
+      if (
+        parsed.message.length > MAX_REFERENCE_MESSAGE_LENGTH ||
+        !isImageDataUrl(parsed.referenceImage) ||
+        !isImageDataUrl(parsed.renderImage)
+      ) {
+        return Response.json(
+          { error: "That request was missing the template or images." },
+          { status: 400 },
+        );
+      }
+
+      const caller = createEmberCaller(env.EMBER_BASE_URL!, env.EMBER_API_KEY!);
+      const budget = {
+        reserve: (usd: number) => stub.reserve(usd),
+        settle: (id: string, usd: number) => stub.settle(id, usd),
+      };
+      const result = await runVisualCheckTurn({
+        source: parsed.source,
+        paper: parsed.paper,
+        images: parsed.images,
+        referenceImage: parsed.referenceImage,
+        renderImage: parsed.renderImage,
+        message: parsed.message,
+        shop,
         caller,
         budget,
         logError: (error) => console.error(error),

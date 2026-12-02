@@ -3,6 +3,7 @@ import type { EmberTool } from "./tools";
 export const EMBER_MODEL = "muse-ember-1.0";
 export const MAX_OUTPUT_TOKENS = 4000;
 export const REFERENCE_MAX_OUTPUT_TOKENS = 12000;
+export const VISUAL_CHECK_MAX_OUTPUT_TOKENS = 8000;
 
 const UNCACHED_INPUT_PER_M = 0.1;
 const CACHED_INPUT_PER_M = 0.004;

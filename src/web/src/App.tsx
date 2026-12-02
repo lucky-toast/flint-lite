@@ -7,6 +7,7 @@ import {
   validateTemplate,
 } from "../../core/liquid";
 import type { Template } from "../../core/types";
+import { captureSlip } from "./captureSlip";
 
 const PAPER_PX: Record<Template["paper"], { w: number; h: number }> = {
   letter: { w: 816, h: 1056 },
@@ -46,6 +47,68 @@ function readAccessCode(): string {
     return localStorage.getItem(CODE_KEY) ?? "";
   } catch {
     return "";
+  }
+}
+
+/** Runs the visual check once; returns the fixed source or null to keep the build as-is. */
+async function runVisualCheck(args: {
+  source: string;
+  paper: Template["paper"];
+  images: string[];
+  referenceImage: string;
+  message: string;
+  accessCode: string;
+  orderId: string;
+}): Promise<{ source: string; summary: string; images: string[] } | null> {
+  const { source, paper, images, referenceImage, message, accessCode, orderId } = args;
+  try {
+    const order =
+      shop.orders.find((o) => o.id === orderId) ?? shop.orders[0]!;
+    const html = await renderTemplate(
+      source,
+      buildContext(shop, order, images),
+    );
+    if (!html) return null;
+    const renderImage = await captureSlip(html, paper);
+    const res = await fetch("/api/visual-check", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Access-Code": accessCode,
+      },
+      body: JSON.stringify({
+        source,
+        paper,
+        images,
+        referenceImage,
+        renderImage,
+        message,
+      }),
+    });
+    if (!res.ok) return null;
+    const data: unknown = await res.json().catch(() => null);
+    if (
+      data &&
+      typeof data === "object" &&
+      (data as { kind?: unknown }).kind === "template" &&
+      typeof (data as { source?: unknown }).source === "string" &&
+      typeof (data as { summary?: unknown }).summary === "string"
+    ) {
+      const rawImages = (data as { images?: unknown }).images;
+      const mergedImages =
+        Array.isArray(rawImages) &&
+        rawImages.every((name): name is string => typeof name === "string")
+          ? (rawImages as string[])
+          : images;
+      return {
+        source: (data as { source: string }).source,
+        summary: (data as { summary: string }).summary,
+        images: mergedImages,
+      };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -152,6 +215,7 @@ export function App() {
   const [refPaper, setRefPaper] = useState<Template["paper"]>("letter");
   const [refMessage, setRefMessage] = useState("");
   const [refBuilding, setRefBuilding] = useState(false);
+  const [refChecking, setRefChecking] = useState(false);
   const [refNotice, setRefNotice] = useState<string | null>(null);
   const refFileRef = useRef<File | null>(null);
   const [orderId, setOrderId] = useState(shop.defaultOrderId);
@@ -371,23 +435,46 @@ export function App() {
           | { kind: "reply"; message: string }
           | { kind: "error"; message: string };
         switch (result.kind) {
-          case "template":
+          case "template": {
+            let finalSource = result.source;
+            let finalSummary = result.summary;
+            let finalImages = result.images ?? [];
+            setRefChecking(true);
+            try {
+              const check = await runVisualCheck({
+                source: result.source,
+                paper,
+                images: result.images ?? [],
+                referenceImage: imageDataUrl,
+                message,
+                accessCode,
+                orderId,
+              });
+              if (check) {
+                finalSource = check.source;
+                finalSummary = `${result.summary} ${check.summary}`;
+                finalImages = check.images;
+              }
+            } finally {
+              setRefChecking(false);
+            }
             setReview({
               proposal: {
                 id: "built",
                 name: result.name ?? "Built",
                 builtIn: false,
                 paper,
-                source: result.source,
+                source: finalSource,
               },
-              summary: result.summary,
+              summary: finalSummary,
               request: "",
-              images: result.images ?? [],
+              images: finalImages,
               referenceImage: imageDataUrl,
               referenceMessage: message,
             });
             setScreen("review");
             break;
+          }
           case "rejected":
             setRefNotice(result.reason);
             break;
@@ -407,7 +494,7 @@ export function App() {
         setRefBuilding(false);
       }
     },
-    [accessCode, refBuilding],
+    [accessCode, refBuilding, orderId],
   );
 
   const tryAgainProposal = () => {
@@ -520,9 +607,14 @@ export function App() {
                 disabled={accessCode === "" || refBuilding}
                 onClick={() => void onBuildFromReference()}
               >
-                {refBuilding ? "Flint is building your slip…" : "Build"}
+                {refChecking
+                  ? "Flint is checking its work…"
+                  : refBuilding
+                    ? "Flint is building your slip…"
+                    : "Build"}
               </button>
-              {refBuilding && <span>Flint is building your slip…</span>}
+              {refChecking && <span>Flint is checking its work…</span>}
+              {refBuilding && !refChecking && <span>Flint is building your slip…</span>}
               {refNotice && <p className="validation bad">{refNotice}</p>}
             </div>
           </div>

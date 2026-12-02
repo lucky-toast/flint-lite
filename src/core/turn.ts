@@ -4,6 +4,7 @@ import {
   costForUsage,
   worstCaseCostUsd,
   REFERENCE_MAX_OUTPUT_TOKENS,
+  VISUAL_CHECK_MAX_OUTPUT_TOKENS,
   type EmberCaller,
   type EmberInputItem,
   type EmberResponse,
@@ -18,8 +19,9 @@ import {
   REFERENCE_INSTRUCTIONS,
   REFERENCE_RETRY_HINT,
   VALIDATION_ERROR_FEEDBACK,
+  VISUAL_CHECK_INSTRUCTIONS,
 } from "./prompts";
-import { buildEditTools, buildReferenceTools } from "./tools";
+import { buildEditTools, buildReferenceTools, buildVisualCheckTools } from "./tools";
 import type { Shop, Template } from "./types";
 
 export type TurnResult =
@@ -27,6 +29,11 @@ export type TurnResult =
   | { kind: "clarification"; question: string; options: string[] }
   | { kind: "reply"; message: string }
   | { kind: "rejected"; reason: string }
+  | { kind: "error"; message: string };
+
+export type VisualCheckResult =
+  | { kind: "kept" }
+  | { kind: "template"; source: string; summary: string; images: string[] }
   | { kind: "error"; message: string };
 
 export interface TurnBudget {
@@ -332,6 +339,139 @@ export async function runReferenceTurn(args: {
   return { kind: "error", message: REFERENCE_FAILED_MESSAGE };
 }
 
+export async function runVisualCheckTurn(args: {
+  source: string;
+  paper: "letter" | "4x6";
+  images: string[];
+  referenceImage: string;
+  renderImage: string;
+  message?: string;
+  shop: Shop;
+  caller: EmberCaller;
+  budget: TurnBudget;
+  logError?: (error: unknown) => void;
+}): Promise<VisualCheckResult> {
+  const { source, paper, images, referenceImage, renderImage, shop, caller, budget, logError } = args;
+  const message = args.message ?? "";
+  const tools = buildVisualCheckTools();
+  const maxOutputTokens = VISUAL_CHECK_MAX_OUTPUT_TOKENS;
+
+  let previousResponseId: string | undefined;
+  let pendingInput: EmberInputItem[] | null = null;
+
+  const firstInput: EmberInputItem[] = [
+    visualCheckUserMessage(source, paper, message, referenceImage, renderImage),
+  ];
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const input = pendingInput ?? firstInput;
+
+    const body = buildRequestBody({
+      instructions: VISUAL_CHECK_INSTRUCTIONS,
+      input,
+      tools,
+      previousResponseId,
+      maxOutputTokens,
+    });
+    const reservationId = await budget.reserve(
+      worstCaseCostUsd(JSON.stringify(body), maxOutputTokens),
+    );
+    if (reservationId === null) {
+      return { kind: "error", message: OUT_OF_BUDGET_MESSAGE };
+    }
+
+    let response: EmberResponse;
+    try {
+      response = await caller({
+        instructions: VISUAL_CHECK_INSTRUCTIONS,
+        input,
+        tools,
+        previousResponseId,
+        maxOutputTokens,
+      });
+      await budget.settle(reservationId, costForUsage(response.usage));
+    } catch (err) {
+      await budget.settle(reservationId, 0);
+      logError?.(err);
+      return { kind: "error", message: MODEL_UNREACHABLE_MESSAGE };
+    }
+
+    if (response.status === "incomplete") {
+      return { kind: "error", message: TOO_BIG_MESSAGE };
+    }
+
+    previousResponseId = response.id;
+    const isLastAttempt = attempt === MAX_ATTEMPTS;
+
+    const call = findFunctionCall(response);
+    const text = findMessageText(response);
+
+    if (!call) {
+      if (text) {
+        if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+        pendingInput = [userMessage(NUDGE_CALL_A_TOOL)];
+        continue;
+      }
+      if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+      pendingInput = [userMessage(feedback("The response was empty."))];
+      continue;
+    }
+
+    if (call.name === "keep_template") {
+      return { kind: "kept" };
+    }
+
+    if (call.name === "edit_template") {
+      const parsed = parseArguments(call.arguments);
+      const edits = parseEdits(parsed);
+      const summary =
+        parsed && typeof parsed.summary === "string" ? parsed.summary : "";
+      const imageNames = parseImageNames(parsed);
+      if (edits === null) {
+        if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+        pendingInput = [
+          toolOutput(
+            call,
+            feedback("The edit arguments were malformed."),
+          ),
+        ];
+        continue;
+      }
+
+      const invalidName = findInvalidImageName(imageNames);
+      if (invalidName !== null) {
+        if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+        pendingInput = [
+          toolOutput(call, feedback(`Invalid image name "${invalidName}". Image names must be a lowercase letter, then lowercase letters, digits or _, at most 32 characters, and not "logo".`)),
+        ];
+        continue;
+      }
+
+      const applied = applyEdits(source, edits);
+      if (!applied.ok) {
+        if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+        pendingInput = [toolOutput(call, feedback(applied.error))];
+        continue;
+      }
+
+      const mergedImages = mergeImageNames(images, imageNames);
+      const validation = validateTemplate(applied.source, shop, mergedImages);
+      if (!validation.ok) {
+        if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+        pendingInput = [toolOutput(call, feedback(validation.error))];
+        continue;
+      }
+
+      return { kind: "template", source: applied.source, summary, images: mergedImages };
+    }
+
+    if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+    pendingInput = [toolOutput(call, feedback(`Unknown tool: ${call.name}`))];
+  }
+
+  return { kind: "error", message: GENERIC_ERROR_MESSAGE };
+}
+
 function userMessage(content: string): EmberInputItem {
   return { type: "message", role: "user", content };
 }
@@ -434,6 +574,29 @@ function referenceUserMessage(
     content: [
       { type: "input_text", text: parts.join("\n") },
       { type: "input_image", image_url: image },
+    ],
+  };
+}
+
+function visualCheckUserMessage(
+  source: string,
+  paper: "letter" | "4x6",
+  message: string,
+  referenceImage: string,
+  renderImage: string,
+): EmberInputItem {
+  const parts = [`Paper: ${paper}`];
+  if (message) parts.push(`Seller's message: ${message}`);
+  parts.push("Template source:", source);
+  return {
+    type: "message",
+    role: "user",
+    content: [
+      { type: "input_text", text: parts.join("\n") },
+      { type: "input_text", text: "Reference:" },
+      { type: "input_image", image_url: referenceImage },
+      { type: "input_text", text: "Your slip:" },
+      { type: "input_image", image_url: renderImage },
     ],
   };
 }

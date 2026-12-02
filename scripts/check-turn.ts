@@ -6,7 +6,13 @@ import type {
   EmberCallerRequest,
   EmberResponse,
 } from "../src/core/ember";
-import { runEditTurn, runReferenceTurn, type TurnBudget, type TurnResult } from "../src/core/turn";
+import {
+  runEditTurn,
+  runReferenceTurn,
+  runVisualCheckTurn,
+  type TurnBudget,
+  type TurnResult,
+} from "../src/core/turn";
 import type { Template } from "../src/core/types";
 
 const template: Template = templates[0]!;
@@ -590,6 +596,187 @@ const cases: TestCase[] = [
       );
       assertEqual(result.images.length, 2, "edit merge: merged count");
       assertEqual(result.images[0], "banner", "edit merge: existing image first");
+    },
+  },
+  {
+    name: "visual check: keep_template returns kept",
+    run: async () => {
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse("keep_template", {}, "resp-vc-keep"),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runVisualCheckTurn({
+        source: classicSource,
+        paper: "letter",
+        images: [],
+        referenceImage: "data:image/jpeg;BASE64,ref",
+        renderImage: "data:image/png;BASE64,slip",
+        message: "Make the header blue",
+        shop,
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "kept", "visual keep: expected kept result");
+      assertEqual(requests.length, 1, "visual keep: one model call");
+      assertEqual(
+        requests[0]?.maxOutputTokens,
+        8000,
+        "visual keep: max_output_tokens 8000",
+      );
+      const firstInput = requests[0]?.input[0];
+      assert(firstInput?.type === "message", "visual keep: first input is a message");
+      if (firstInput?.type === "message" && Array.isArray(firstInput.content)) {
+        const imageParts = firstInput.content.filter(
+          (p) => p.type === "input_image",
+        );
+        assertEqual(imageParts.length, 2, "visual keep: two input_image parts");
+        const textParts = firstInput.content.filter(
+          (p): p is { type: "input_text"; text: string } => p.type === "input_text",
+        );
+        const allText = textParts.map((p) => p.text).join("\n");
+        assert(allText.includes("Template source:"), "visual keep: input names template source");
+        assert(allText.includes(classicSource), "visual keep: input contains the template source");
+        assert(allText.includes("Paper: letter"), "visual keep: input names the paper");
+        assert(
+          allText.includes("Seller's message: Make the header blue"),
+          "visual keep: input carries the seller message",
+        );
+        assert(allText.includes("Reference:"), "visual keep: input labels the reference");
+        assert(allText.includes("Your slip:"), "visual keep: input labels the render");
+        const urls = imageParts.map((p) =>
+          p.type === "input_image" ? p.image_url : "",
+        );
+        assert(urls.includes("data:image/jpeg;BASE64,ref"), "visual keep: reference image sent");
+        assert(urls.includes("data:image/png;BASE64,slip"), "visual keep: render image sent");
+      } else {
+        throw new Error("visual keep: input content should be a parts array");
+      }
+      assertEqual(budget.settleCount, 1, "visual keep: budget settled once");
+    },
+  },
+  {
+    name: "visual check: valid edit returns edited template",
+    run: async () => {
+      const { caller } = scriptedCaller([
+        functionCallResponse(
+          "edit_template",
+          {
+            edits: [{ find: "Thank you", replace: "Thanks so much" }],
+            summary: "Matched the reference closer",
+          },
+          "resp-vc-edit",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runVisualCheckTurn({
+        source: classicSource,
+        paper: "letter",
+        images: [],
+        referenceImage: "data:image/jpeg;BASE64,ref",
+        renderImage: "data:image/png;BASE64,slip",
+        shop,
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "template", "visual edit: expected template result");
+      if (result.kind !== "template") throw new Error("unreachable");
+      assert(result.source.includes("Thanks so much"), "visual edit: replacement applied");
+      assert(!result.source.includes("Thank you"), "visual edit: old text gone");
+      assertEqual(result.summary, "Matched the reference closer", "visual edit: summary");
+      assertEqual(budget.settleCount, 1, "visual edit: budget settled once");
+    },
+  },
+  {
+    name: "visual check: edit adding new image with and without declaration",
+    run: async () => {
+      const edits = [
+        {
+          find: "Thank you",
+          replace: 'Thanks so much <img src="{{ assets.stamp }}">',
+        },
+      ];
+      {
+        const { caller } = scriptedCaller([
+          functionCallResponse(
+            "edit_template",
+            {
+              edits,
+              summary: "Added the stamp image",
+              images: [{ name: "stamp", description: "A stamp" }],
+            },
+            "resp-vc-stamp",
+          ),
+        ]);
+        const budget = new MemoryBudget();
+        const result = await runVisualCheckTurn({
+          source: classicSource,
+          paper: "letter",
+          images: ["banner"],
+          referenceImage: "data:image/jpeg;BASE64,ref",
+          renderImage: "data:image/png;BASE64,slip",
+          shop,
+          caller,
+          budget,
+        });
+        assertEqual(result.kind, "template", "visual stamp: expected template result");
+        if (result.kind !== "template") throw new Error("unreachable");
+        assert(result.source.includes('{{ assets.stamp }}'), "visual stamp: stamp asset applied");
+        assert(result.images.includes("banner"), "visual stamp: existing image retained");
+        assert(result.images.includes("stamp"), "visual stamp: new image returned");
+        assertEqual(result.images.length, 2, "visual stamp: merged count");
+        assertEqual(result.images[0], "banner", "visual stamp: existing image first");
+      }
+      {
+        const badArgs = { edits, summary: "Added the stamp image" };
+        const { caller, requests } = scriptedCaller([
+          functionCallResponse("edit_template", badArgs, "resp-vc-undeclared-1", "call-vc-undeclared-1"),
+          functionCallResponse("edit_template", badArgs, "resp-vc-undeclared-2", "call-vc-undeclared-2"),
+          functionCallResponse("edit_template", badArgs, "resp-vc-undeclared-3", "call-vc-undeclared-3"),
+        ]);
+        const budget = new MemoryBudget();
+        const result = await runVisualCheckTurn({
+          source: classicSource,
+          paper: "letter",
+          images: ["banner"],
+          referenceImage: "data:image/jpeg;BASE64,ref",
+          renderImage: "data:image/png;BASE64,slip",
+          shop,
+          caller,
+          budget,
+        });
+        assertEqual(result.kind, "error", "visual undeclared stamp: expected error result");
+        assertEqual(requests.length, 3, "visual undeclared stamp: retried three attempts");
+        assertEqual(budget.settleCount, 3, "visual undeclared stamp: budget settled each time");
+      }
+    },
+  },
+  {
+    name: "visual check: invalid edit three times returns error",
+    run: async () => {
+      const badArgs = {
+        edits: [{ find: "{{ shop.name }}", replace: "{{ order.not_a_field }}" }],
+        summary: "bad",
+      };
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse("edit_template", badArgs, "resp-vc-bad-1", "call-vc-bad-1"),
+        functionCallResponse("edit_template", badArgs, "resp-vc-bad-2", "call-vc-bad-2"),
+        functionCallResponse("edit_template", badArgs, "resp-vc-bad-3", "call-vc-bad-3"),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runVisualCheckTurn({
+        source: classicSource,
+        paper: "letter",
+        images: [],
+        referenceImage: "data:image/jpeg;BASE64,ref",
+        renderImage: "data:image/png;BASE64,slip",
+        shop,
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "error", "visual invalid edit: expected error result");
+      assertEqual(requests.length, 3, "visual invalid edit: three attempts");
+      assertEqual(budget.settleCount, 3, "visual invalid edit: budget settled each time");
+      assert(budget.reserved === 0, "visual invalid edit: reservations released");
     },
   },
   {
