@@ -3,6 +3,8 @@ import {
   buildRequestBody,
   costForUsage,
   worstCaseCostUsd,
+  EDIT_PROMPT_CACHE_KEY,
+  MAX_OUTPUT_TOKENS,
   REFERENCE_MAX_OUTPUT_TOKENS,
   VISUAL_CHECK_MAX_OUTPUT_TOKENS,
   type EmberCaller,
@@ -24,10 +26,17 @@ import {
 import { buildEditTools, buildReferenceTools, buildVisualCheckTools } from "./tools";
 import type { Shop, Template } from "./types";
 
+export type ChainInfo = {
+  responseId: string;
+  callId: string;
+  tool: string;
+  storedBytes: number;
+};
+
 export type TurnResult =
   | { kind: "template"; source: string; summary: string; name?: string; images: string[] }
-  | { kind: "clarification"; question: string; options: string[] }
-  | { kind: "reply"; message: string }
+  | { kind: "clarification"; question: string; options: string[]; chain: ChainInfo }
+  | { kind: "reply"; message: string; chain?: ChainInfo }
   | { kind: "rejected"; reason: string }
   | { kind: "error"; message: string };
 
@@ -53,36 +62,95 @@ const OUT_OF_BUDGET_MESSAGE = "Flint is out of budget. Try again later.";
 const MODEL_UNREACHABLE_MESSAGE =
   "Flint couldn't reach the model right now. Try again in a moment.";
 
+function getHttpStatus(err: unknown): number | null {
+  if (err instanceof Error) {
+    const maybe = err as Error & { status?: unknown; statusCode?: unknown };
+    if (typeof maybe.status === "number") return maybe.status;
+    if (typeof maybe.statusCode === "number") return maybe.statusCode;
+    const match = /\((\d{3})\)/.exec(err.message);
+    if (match) return Number(match[1]);
+    const bare = /\b(400|404)\b/.exec(err.message);
+    if (bare) return Number(bare[1]);
+    return null;
+  }
+  if (err && typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.status === "number") return obj.status;
+    if (typeof obj.statusCode === "number") return obj.statusCode;
+  }
+  return null;
+}
+
 export async function runEditTurn(args: {
   template: Template;
   shop: Shop;
   request: string;
   tryAgain?: boolean;
   images?: string[];
+  chain?: ChainInfo | null;
   caller: EmberCaller;
   budget: TurnBudget;
   logError?: (error: unknown) => void;
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<TurnResult> {
   const { template, shop, request, caller, budget, logError } = args;
   const tryAgain = args.tryAgain ?? false;
   const existingImages = args.images ?? [];
   const tools = buildEditTools();
+  const incomingChain = args.chain ?? null;
+  const incomingStoredBytes = incomingChain?.storedBytes ?? 0;
+  const sleep =
+    args.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-  let previousResponseId: string | undefined;
+  let chainActive = incomingChain !== null;
+  let previousResponseId: string | undefined =
+    incomingChain?.responseId !== undefined &&
+    incomingChain?.responseId !== ""
+      ? incomingChain.responseId
+      : undefined;
+  if (previousResponseId === undefined) chainActive = false;
   let pendingInput: EmberInputItem[] | null = null;
+  let totalStoredBytes = incomingStoredBytes;
+  let chained400Retries = 0;
+  const CHAIN_RETRY_DELAYS = [500, 1000];
+
+  const firstInput = (): EmberInputItem[] => {
+    if (chainActive && incomingChain) {
+      const items: EmberInputItem[] = [];
+      if (incomingChain.callId) {
+        items.push({
+          type: "function_call_output",
+          call_id: incomingChain.callId,
+          output: "Shown to the seller.",
+        });
+      }
+      items.push(userMessage(`Request: ${request}`));
+      return items;
+    }
+    return [userMessage(firstAttemptContent(template, request, tryAgain))];
+  };
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const input =
-      pendingInput ?? [userMessage(firstAttemptContent(template, request, tryAgain))];
+    const input = pendingInput ?? firstInput();
+    const storedBytesForReservation = chainActive
+      ? incomingStoredBytes
+      : 0;
 
     const body = buildRequestBody({
       instructions: EDIT_INSTRUCTIONS,
       input,
       tools,
       previousResponseId,
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      promptCacheKey: EDIT_PROMPT_CACHE_KEY,
     });
     const reservationId = await budget.reserve(
-      worstCaseCostUsd(JSON.stringify(body)),
+      worstCaseCostUsd(
+        JSON.stringify(body),
+        MAX_OUTPUT_TOKENS,
+        storedBytesForReservation,
+      ),
     );
     if (reservationId === null) {
       return { kind: "error", message: OUT_OF_BUDGET_MESSAGE };
@@ -95,10 +163,26 @@ export async function runEditTurn(args: {
         input,
         tools,
         previousResponseId,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        promptCacheKey: EDIT_PROMPT_CACHE_KEY,
       });
       await budget.settle(reservationId, costForUsage(response.usage));
     } catch (err) {
       await budget.settle(reservationId, 0);
+      const status = getHttpStatus(err);
+      if (chainActive && (status === 400 || status === 404)) {
+        if (status === 400 && chained400Retries < CHAIN_RETRY_DELAYS.length) {
+          await sleep(CHAIN_RETRY_DELAYS[chained400Retries]!);
+          chained400Retries += 1;
+          attempt -= 1;
+          continue;
+        }
+        chainActive = false;
+        previousResponseId = undefined;
+        pendingInput = null;
+        attempt -= 1;
+        continue;
+      }
       logError?.(err);
       return { kind: "error", message: MODEL_UNREACHABLE_MESSAGE };
     }
@@ -107,15 +191,26 @@ export async function runEditTurn(args: {
       return { kind: "error", message: TOO_BIG_MESSAGE };
     }
 
+    totalStoredBytes += new TextEncoder().encode(
+      JSON.stringify(body),
+    ).length;
     previousResponseId = response.id;
     const isLastAttempt = attempt === MAX_ATTEMPTS;
+
+    const chainFor = (toolName: string, callId: string): ChainInfo => ({
+      responseId: response.id,
+      callId,
+      tool: toolName,
+      storedBytes: totalStoredBytes,
+    });
 
     const call = findFunctionCall(response);
     const text = findMessageText(response);
 
     if (!call) {
       if (text) {
-        if (isLastAttempt) return { kind: "reply", message: text };
+        if (isLastAttempt)
+          return { kind: "reply", message: text, chain: chainFor("reply", "") };
         pendingInput = [userMessage(NUDGE_CALL_A_TOOL)];
         continue;
       }
@@ -132,7 +227,13 @@ export async function runEditTurn(args: {
         parsed && Array.isArray(parsed.options)
           ? parsed.options.filter((o): o is string => typeof o === "string")
           : [];
-      if (question) return { kind: "clarification", question, options };
+      if (question)
+        return {
+          kind: "clarification",
+          question,
+          options,
+          chain: chainFor("ask_clarification", call.callId),
+        };
       if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
       pendingInput = [
         toolOutput(
@@ -147,7 +248,12 @@ export async function runEditTurn(args: {
       const parsed = parseArguments(call.arguments);
       const message =
         parsed && typeof parsed.message === "string" ? parsed.message : "";
-      if (message) return { kind: "reply", message };
+      if (message)
+        return {
+          kind: "reply",
+          message,
+          chain: chainFor("reply", call.callId),
+        };
       if (isLastAttempt) return { kind: "error", message: GENERIC_ERROR_MESSAGE };
       pendingInput = [
         toolOutput(call, feedback("The reply was empty.")),

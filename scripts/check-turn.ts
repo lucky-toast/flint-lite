@@ -1,11 +1,15 @@
 import { applyEdits } from "../src/core/applyEdits";
 import { shop } from "../src/core/data/shop";
 import { classicSource, templates } from "../src/core/data/templates";
-import type {
-  EmberCaller,
-  EmberCallerRequest,
-  EmberResponse,
+import {
+  buildRequestBody,
+  EmberHttpError,
+  EDIT_PROMPT_CACHE_KEY,
+  type EmberCaller,
+  type EmberCallerRequest,
+  type EmberResponse,
 } from "../src/core/ember";
+import { EDIT_INSTRUCTIONS } from "../src/core/prompts";
 import {
   runEditTurn,
   runReferenceTurn,
@@ -777,6 +781,164 @@ const cases: TestCase[] = [
       assertEqual(requests.length, 3, "visual invalid edit: three attempts");
       assertEqual(budget.settleCount, 3, "visual invalid edit: budget settled each time");
       assert(budget.reserved === 0, "visual invalid edit: reservations released");
+    },
+  },
+  {
+    name: "chain: follow-up request shape",
+    run: async () => {
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse(
+          "edit_template",
+          {
+            edits: [{ find: "Thank you", replace: "Thanks so much" }],
+            summary: "done",
+          },
+          "resp-follow",
+          "call-follow",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runEditTurn({
+        template,
+        shop,
+        request: "Remove it",
+        chain: { responseId: "resp-prev", callId: "call-prev", tool: "ask_clarification", storedBytes: 1234 },
+        caller,
+        budget,
+        sleep: async () => {},
+      });
+      assertEqual(result.kind, "template", "chained: expected template");
+      assertEqual(requests.length, 1, "chained: one call");
+      const req = requests[0]!;
+      assertEqual(req.previousResponseId, "resp-prev", "chained: previous_response_id");
+      assertEqual(req.instructions, EDIT_INSTRUCTIONS, "chained: instructions present");
+      assert(req.tools.length > 0, "chained: tools present");
+      const body = buildRequestBody(req);
+      assertEqual(body.model, "muse-ember-1.0", "chained: model");
+      assertEqual(body.tool_choice, "auto", "chained: tool_choice auto");
+      assertEqual(body.parallel_tool_calls, false, "chained: parallel false");
+      assertEqual((body.reasoning as { effort?: unknown }).effort, "low", "chained: reasoning low");
+      assertEqual(body.max_output_tokens, 4000, "chained: max tokens 4000");
+      assertEqual(body.store, true, "chained: store true");
+      assertEqual(body.prompt_cache_key, EDIT_PROMPT_CACHE_KEY, "chained: prompt_cache_key");
+      assertEqual(body.previous_response_id, "resp-prev", "chained: body prev id");
+      const input = req.input;
+      assertEqual(input.length, 2, "chained: input has 2 items");
+      const first = input[0];
+      assert(first?.type === "function_call_output", "chained: first is function_call_output");
+      if (first?.type === "function_call_output") {
+        assertEqual(first.call_id, "call-prev", "chained: call_id");
+        assertEqual(first.output, "Shown to the seller.", "chained: output text");
+      }
+      const second = input[1];
+      assert(second?.type === "message", "chained: second is user message");
+      if (second?.type === "message") {
+        assertEqual(second.content, "Request: Remove it", "chained: Request text");
+        assert(typeof second.content === "string" && !second.content.includes(template.source), "chained: template not resent");
+      }
+    },
+  },
+  {
+    name: "chain: 400 retries then fresh fallback",
+    run: async () => {
+      const requests: EmberCallerRequest[] = [];
+      let calls = 0;
+      const caller: EmberCaller = async (req) => {
+        requests.push(req);
+        calls += 1;
+        if (calls <= 3) throw new EmberHttpError(400, "bad request");
+        return functionCallResponse(
+          "edit_template",
+          { edits: [{ find: "Thank you", replace: "Thanks" }], summary: "fresh worked" },
+          "resp-fresh",
+          "call-fresh",
+        );
+      };
+      const budget = new MemoryBudget();
+      const delays: number[] = [];
+      const result = await runEditTurn({
+        template,
+        shop,
+        request: "Remove it",
+        chain: { responseId: "resp-prev", callId: "call-prev", tool: "ask_clarification", storedBytes: 100 },
+        caller,
+        budget,
+        sleep: async (ms) => { delays.push(ms); },
+      });
+      assertEqual(result.kind, "template", "400 fallback: expected template via fresh");
+      assertEqual(requests.length, 4, "400 fallback: 3 chained + 1 fresh call");
+      assertEqual(delays.length, 2, "400 fallback: two sleeps");
+      assertEqual(delays[0], 500, "400 fallback: first delay 500");
+      assertEqual(delays[1], 1000, "400 fallback: second delay 1000");
+      assertEqual(requests[0]?.previousResponseId, "resp-prev", "400 fallback: chained prev id");
+      assertEqual(requests[3]?.previousResponseId, undefined, "400 fallback: fresh has no prev id");
+      const freshInput = requests[3]?.input[0];
+      assert(freshInput?.type === "message", "400 fallback: fresh is message");
+      if (freshInput?.type === "message") {
+        assertEqual(typeof freshInput.content, "string", "400 fallback: fresh content string");
+        if (typeof freshInput.content === "string") {
+          assert(freshInput.content.includes(template.source), "400 fallback: template resent on fresh");
+        }
+      }
+    },
+  },
+  {
+    name: "chain: 404 fresh fallback",
+    run: async () => {
+      const requests: EmberCallerRequest[] = [];
+      let calls = 0;
+      const caller: EmberCaller = async (req) => {
+        requests.push(req);
+        calls += 1;
+        if (calls === 1) throw new EmberHttpError(404, "not found");
+        return functionCallResponse(
+          "edit_template",
+          { edits: [{ find: "Thank you", replace: "Thanks" }], summary: "fresh worked" },
+          "resp-fresh",
+          "call-fresh",
+        );
+      };
+      const budget = new MemoryBudget();
+      const result = await runEditTurn({
+        template,
+        shop,
+        request: "Remove it",
+        chain: { responseId: "resp-missing", callId: "call-missing", tool: "reply", storedBytes: 100 },
+        caller,
+        budget,
+        sleep: async () => {},
+      });
+      assertEqual(result.kind, "template", "404 fallback: expected template via fresh");
+      assertEqual(requests.length, 2, "404 fallback: chained + fresh call");
+      assertEqual(requests[0]?.previousResponseId, "resp-missing", "404 fallback: chained prev id");
+      assertEqual(requests[1]?.previousResponseId, undefined, "404 fallback: fresh no prev id");
+    },
+  },
+  {
+    name: "chain: chain info returned after ask_clarification",
+    run: async () => {
+      const { caller } = scriptedCaller([
+        functionCallResponse(
+          "ask_clarification",
+          { question: "Which header style?", options: ["Big", "Small"] },
+          "resp-clarify",
+          "call-clarify",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runEditTurn({
+        template,
+        shop,
+        request: "Change the header",
+        caller,
+        budget,
+      });
+      assertEqual(result.kind, "clarification", "chain clarify: expected clarification");
+      if (result.kind !== "clarification") throw new Error("unreachable");
+      assertEqual(result.chain.responseId, "resp-clarify", "chain clarify: responseId");
+      assertEqual(result.chain.callId, "call-clarify", "chain clarify: callId");
+      assertEqual(result.chain.tool, "ask_clarification", "chain clarify: tool");
+      assert(result.chain.storedBytes > 0, "chain clarify: storedBytes positive");
     },
   },
   {

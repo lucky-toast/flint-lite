@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { shop } from "../src/core/data/shop";
 import { createEmberCaller } from "../src/core/ember";
-import { runEditTurn, runReferenceTurn, runVisualCheckTurn } from "../src/core/turn";
+import { runEditTurn, runReferenceTurn, runVisualCheckTurn, type ChainInfo } from "../src/core/turn";
 import type { Template } from "../src/core/types";
 
 type Env = {
@@ -122,7 +122,20 @@ type EditRequestBody = {
   request: string;
   tryAgain: boolean;
   images: string[];
+  chain: ChainInfo | null;
 };
+
+function parseChain(value: unknown): ChainInfo | null {
+  if (!value || typeof value !== "object") return null;
+  const root = value as Record<string, unknown>;
+  if (typeof root.responseId !== "string" || root.responseId === "") return null;
+  return {
+    responseId: root.responseId,
+    callId: typeof root.callId === "string" ? root.callId : "",
+    tool: typeof root.tool === "string" ? root.tool : "",
+    storedBytes: typeof root.storedBytes === "number" ? root.storedBytes : 0,
+  };
+}
 
 function parseEditBody(body: unknown): EditRequestBody | null {
   if (!body || typeof body !== "object") return null;
@@ -151,6 +164,7 @@ function parseEditBody(body: unknown): EditRequestBody | null {
     request: root.request,
     tryAgain: root.tryAgain === true,
     images,
+    chain: parseChain(root.chain),
   };
 }
 
@@ -283,6 +297,7 @@ export default {
         request: parsed.request,
         tryAgain: parsed.tryAgain,
         images: parsed.images,
+        chain: parsed.chain,
         caller,
         budget,
         logError: (error) => console.error(error),

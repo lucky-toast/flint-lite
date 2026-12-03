@@ -1,9 +1,10 @@
 // Capturing the built slip for the visual check.
 //
-// The visible preview iframes use sandbox="" (fully opaque), so their
-// documents cannot be read or screenshotted from the page at all. For the
-// capture only, this module renders the slip HTML a second time in its own
-// off-screen iframe with sandbox="allow-same-origin" (and deliberately no
+// The visible preview iframes use sandbox="allow-same-origin" without
+// allow-scripts (same sandbox as this module uses), which keeps template
+// code from running. For the capture only, this module renders the slip
+// HTML a second time in its own off-screen iframe with
+// sandbox="allow-same-origin" (and deliberately no
 // allow-scripts, so nothing in the template can run). Same-origin access
 // lets us read that document: wait for load and for its images to finish,
 // measure the content's full height, then hand

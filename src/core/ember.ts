@@ -4,6 +4,7 @@ export const EMBER_MODEL = "muse-ember-1.0";
 export const MAX_OUTPUT_TOKENS = 4000;
 export const REFERENCE_MAX_OUTPUT_TOKENS = 12000;
 export const VISUAL_CHECK_MAX_OUTPUT_TOKENS = 8000;
+export const EDIT_PROMPT_CACHE_KEY = "flint-edit-v1";
 
 const UNCACHED_INPUT_PER_M = 0.1;
 const CACHED_INPUT_PER_M = 0.004;
@@ -29,6 +30,7 @@ export type EmberCallerRequest = {
   tools: EmberTool[];
   previousResponseId?: string;
   maxOutputTokens?: number;
+  promptCacheKey?: string;
 };
 
 export type FunctionCallOutputItem = {
@@ -54,6 +56,17 @@ export type EmberResponse = {
 
 export type EmberCaller = (req: EmberCallerRequest) => Promise<EmberResponse>;
 
+export class EmberHttpError extends Error {
+  status: number;
+  constructor(status: number, detail: string) {
+    super(
+      `Ember request failed (${status})${detail ? `: ${detail}` : ""}`,
+    );
+    this.name = "EmberHttpError";
+    this.status = status;
+  }
+}
+
 export function buildRequestBody(req: EmberCallerRequest): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: EMBER_MODEL,
@@ -65,6 +78,7 @@ export function buildRequestBody(req: EmberCallerRequest): Record<string, unknow
     reasoning: { effort: "low" },
     max_output_tokens: req.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
     store: true,
+    prompt_cache_key: req.promptCacheKey ?? EDIT_PROMPT_CACHE_KEY,
   };
   if (req.previousResponseId) {
     body.previous_response_id = req.previousResponseId;
@@ -86,8 +100,9 @@ export function costForUsage(usage: Usage | null): number {
 export function worstCaseCostUsd(
   bodyJson: string,
   maxOutputTokens: number = MAX_OUTPUT_TOKENS,
+  extraBytes: number = 0,
 ): number {
-  const bodyBytes = new TextEncoder().encode(bodyJson).length;
+  const bodyBytes = new TextEncoder().encode(bodyJson).length + extraBytes;
   return (
     (bodyBytes * UNCACHED_INPUT_PER_M + maxOutputTokens * OUTPUT_PER_M) /
     1_000_000
@@ -155,9 +170,7 @@ export function createEmberCaller(baseUrl: string, apiKey: string): EmberCaller 
     });
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
-      throw new Error(
-        `Ember request failed (${res.status})${detail ? `: ${detail}` : ""}`,
-      );
+      throw new EmberHttpError(res.status, detail);
     }
     const json: unknown = await res.json();
     return parseEmberResponse(json);
