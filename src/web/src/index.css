@@ -270,10 +270,11 @@ body.page-scroll {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: stretch;
   text-align: center;
   overflow: hidden;
+  padding-top: 16px;
 }
 
 .pick-title {
