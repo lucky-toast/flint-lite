@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { shop } from "../../core/data/shop";
+import { getShop, shop, shops } from "../../core/data/shop";
+import type { Shop } from "../../core/types";
 import { templates } from "../../core/data/templates";
 import {
   buildContext,
@@ -41,6 +42,14 @@ type ChainInfo = { responseId: string; callId: string; tool: string; storedBytes
 
 type Review = { proposal: Template; summary: string; request: string; images: string[]; referenceImage?: string; referenceMessage?: string; chain?: ChainInfo | null };
 
+function shopDescription(s: Shop): string {
+  const platform = s.platform === "ebay" ? "eBay" : "Etsy";
+  if (s.id === "aurora-maple-works") return `Handmade goods on ${platform}`;
+  if (s.id === "peel-and-stick-studio") return `Stickers on ${platform}`;
+  if (s.id === "juniper-grove-coffee") return `Coffee on ${platform}`;
+  return `Goods on ${platform}`;
+}
+
 function readAccessCode(): string {
   const match = /#code=(.+)/.exec(window.location.hash);
   if (match) {
@@ -73,14 +82,16 @@ async function runVisualCheck(args: {
   message: string;
   accessCode: string;
   orderId: string;
+  shop: Shop;
 }): Promise<{ source: string; summary: string; images: string[] } | null> {
   const { source, paper, images, referenceImage, message, accessCode, orderId } = args;
+  const activeShop = args.shop;
   try {
     const order =
-      shop.orders.find((o) => o.id === orderId) ?? shop.orders[0]!;
+      activeShop.orders.find((o) => o.id === orderId) ?? activeShop.orders[0]!;
     const html = await renderTemplate(
       source,
-      buildContext(shop, order, images),
+      buildContext(activeShop, order, images),
     );
     if (!html) return null;
     const renderImage = await captureSlip(html, paper);
@@ -97,6 +108,7 @@ async function runVisualCheck(args: {
         referenceImage,
         renderImage,
         message,
+        shopId: activeShop.id,
       }),
     });
     if (!res.ok) return null;
@@ -142,7 +154,7 @@ async function downscaleToJpeg(file: File): Promise<string> {
   return canvas.toDataURL("image/jpeg", 0.85);
 }
 
-function useRenderedHtml(source: string, orderId: string, imageNames: string[] = []): { html: string; error: string | null } {
+function useRenderedHtml(source: string, orderId: string, activeShop: Shop, imageNames: string[] = []): { html: string; error: string | null } {
   const [html, setHtml] = useState("");
   const [error, setError] = useState<string | null>(null);
   const key = imageNames.join(",");
@@ -150,9 +162,9 @@ function useRenderedHtml(source: string, orderId: string, imageNames: string[] =
   useEffect(() => {
     let cancelled = false;
     const order =
-      shop.orders.find((o) => o.id === orderId) ?? shop.orders[0]!;
+      activeShop.orders.find((o) => o.id === orderId) ?? activeShop.orders[0]!;
     setError(null);
-    renderTemplate(source, buildContext(shop, order, key ? key.split(",") : []))
+    renderTemplate(source, buildContext(activeShop, order, key ? key.split(",") : []))
       .then((out) => {
         if (!cancelled) setHtml(out);
       })
@@ -165,7 +177,7 @@ function useRenderedHtml(source: string, orderId: string, imageNames: string[] =
     return () => {
       cancelled = true;
     };
-  }, [source, orderId, key]);
+  }, [source, orderId, activeShop, key]);
 
   return { html, error };
 }
@@ -475,6 +487,8 @@ function DiffSheet({
 
 export function App() {
   const [screen, setScreen] = useState<Screen>("shops");
+  const [selectedShopId, setSelectedShopId] = useState<string>(shop.id);
+  const activeShop = getShop(selectedShopId) ?? shop;
   const [workingTemplate, setWorkingTemplate] = useState<Template>(templates[0]!);
   const [workingImages, setWorkingImages] = useState<string[]>([]);
   const [refPaper, setRefPaper] = useState<Template["paper"]>("letter");
@@ -566,6 +580,7 @@ export function App() {
             tryAgain,
             images: workingImages,
             chain: sentChain,
+            shopId: activeShop.id,
           }),
         });
         const data: unknown = await res.json().catch(() => null);
@@ -662,7 +677,7 @@ export function App() {
         setThinking(false);
       }
     },
-    [accessCode, sendDisabled, setChainAndRef, workingTemplate, workingImages],
+    [accessCode, sendDisabled, setChainAndRef, workingTemplate, workingImages, activeShop],
   );
 
   const showToast = (message: string) => {
@@ -728,7 +743,7 @@ export function App() {
       setSaveNameError("Name must be 1 to 60 characters.");
       return;
     }
-    const entry = createSavedTemplate(name, workingTemplate, workingImages);
+    const entry = createSavedTemplate(name, workingTemplate, workingImages, activeShop.id);
     if (!upsertSavedTemplate(entry)) {
       setSaveModalOpen(false);
       showSaveErrorToast();
@@ -759,6 +774,12 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saveModalOpen]);
+
+  const pickShop = (next: Shop) => {
+    setSelectedShopId(next.id);
+    setOrderId(next.defaultOrderId);
+    setScreen("start");
+  };
 
   const startWith = (template: Template) => {
     setWorkingTemplate(template);
@@ -838,7 +859,7 @@ export function App() {
             "Content-Type": "application/json",
             "X-Access-Code": accessCode,
           },
-          body: JSON.stringify({ image: imageDataUrl, paper, tryAgain, message }),
+          body: JSON.stringify({ image: imageDataUrl, paper, tryAgain, message, shopId: activeShop.id }),
         });
         const data: unknown = await res.json().catch(() => null);
         const errText =
@@ -880,6 +901,7 @@ export function App() {
                 message,
                 accessCode,
                 orderId,
+                shop: activeShop,
               });
               if (check) {
                 finalSource = check.source;
@@ -936,7 +958,7 @@ export function App() {
         setRefBuilding(false);
       }
     },
-    [accessCode, refBuilding, orderId],
+    [accessCode, refBuilding, orderId, activeShop],
   );
 
   const tryAgainProposal = () => {
@@ -1032,7 +1054,7 @@ export function App() {
             &rsaquo;
           </span>
           {screen === "start" ? (
-            <span className="crumb-current">{shop.name}</span>
+            <span className="crumb-current">{activeShop.name}</span>
           ) : (
             <>
               <button
@@ -1040,7 +1062,7 @@ export function App() {
                 className="crumb-link"
                 onClick={() => setScreen("start")}
               >
-                {shop.name}
+                {activeShop.name}
               </button>
               <span className="crumb-sep" aria-hidden="true">
                 &rsaquo;
@@ -1061,30 +1083,32 @@ export function App() {
           <p className="pick-sub">
             Every slip you design uses its logo, products and sample orders.
           </p>
-          <button
-            type="button"
-            className="shop-card"
-            onClick={() => setScreen("start")}
-          >
-            <span className="shop-card-top">
-              <img
-                src={shop.assets.logo}
-                alt=""
-                className="shop-card-logo"
-              />
-              <span className="shop-card-name">{shop.name}</span>
-            </span>
-            <span className="shop-card-foot">
-              <span>
-                Handmade goods on{" "}
-                {shop.platform === "ebay" ? "eBay" : "Etsy"}
-              </span>
-              <span>({shop.orders.length} sample orders)</span>
-              <span className="shop-card-arrow" aria-hidden="true">
-                &rarr;
-              </span>
-            </span>
-          </button>
+          <div className="shop-grid">
+            {shops.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className="shop-card"
+                onClick={() => pickShop(s)}
+              >
+                <span className="shop-card-top">
+                  <img
+                    src={s.assets.logo}
+                    alt=""
+                    className="shop-card-logo"
+                  />
+                  <span className="shop-card-name">{s.name}</span>
+                </span>
+                <span className="shop-card-foot">
+                  <span>{shopDescription(s)}</span>
+                  <span>({s.orders.length} sample orders)</span>
+                  <span className="shop-card-arrow" aria-hidden="true">
+                    &rarr;
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
           <p className="pick-note">
             Sample orders only. No real customer data.
           </p>
@@ -1100,6 +1124,7 @@ export function App() {
                 key={t.id}
                 template={t}
                 orderId={orderId}
+                shop={activeShop}
                 accent={CARD_ACCENTS[index % CARD_ACCENTS.length]!}
                 onPick={() => startWith(t)}
               />
@@ -1167,19 +1192,22 @@ export function App() {
             </div>
           </div>
           <h2 className="screen-title">Your Templates</h2>
-          {savedTemplates.length === 0 ? (
+          {savedTemplates.filter((e) => (e.shopId ?? shop.id) === activeShop.id).length === 0 ? (
             <p className="empty-note">Templates you customize and save show up here.</p>
           ) : (
             <div className="cards">
-              {savedTemplates.map((entry, index) => (
-                <SavedCard
-                  key={entry.id}
-                  entry={entry}
-                  orderId={orderId}
-                  accent={CARD_ACCENTS[index % CARD_ACCENTS.length]!}
-                  onPick={() => startWithSaved(entry)}
-                />
-              ))}
+              {savedTemplates
+                .filter((e) => (e.shopId ?? shop.id) === activeShop.id)
+                .map((entry, index) => (
+                  <SavedCard
+                    key={entry.id}
+                    entry={entry}
+                    orderId={orderId}
+                    shop={activeShop}
+                    accent={CARD_ACCENTS[index % CARD_ACCENTS.length]!}
+                    onPick={() => startWithSaved(entry)}
+                  />
+                ))}
             </div>
           )}
         </section>
@@ -1187,6 +1215,7 @@ export function App() {
 
       {screen === "editor" && (
         <EditorScreen
+          shop={activeShop}
           workingTemplate={workingTemplate}
           workingImages={workingImages}
           editorMode={editorMode}
@@ -1208,6 +1237,7 @@ export function App() {
 
       {screen === "review" && (review || refPendingImage) && (
         <ReviewScreen
+          shop={activeShop}
           workingTemplate={workingTemplate}
           workingImages={workingImages}
           reviewMode={reviewMode}
@@ -1290,15 +1320,17 @@ export function App() {
 function StartCard({
   template,
   orderId,
+  shop,
   accent,
   onPick,
 }: {
   template: Template;
   orderId: string;
+  shop: Shop;
   accent: string;
   onPick: () => void;
 }) {
-  const { html } = useRenderedHtml(template.source, orderId);
+  const { html } = useRenderedHtml(template.source, orderId, shop);
   return (
     <div
       className="card"
@@ -1323,15 +1355,17 @@ function StartCard({
 function SavedCard({
   entry,
   orderId,
+  shop,
   accent,
   onPick,
 }: {
   entry: SavedTemplate;
   orderId: string;
+  shop: Shop;
   accent: string;
   onPick: () => void;
 }) {
-  const { html } = useRenderedHtml(entry.source, orderId, entry.images);
+  const { html } = useRenderedHtml(entry.source, orderId, shop, entry.images);
   return (
     <div
       className="card"
@@ -1354,6 +1388,7 @@ function SavedCard({
 }
 
 function EditorScreen({
+  shop,
   workingTemplate,
   workingImages,
   editorMode,
@@ -1371,6 +1406,7 @@ function EditorScreen({
   onSend,
   onChip,
 }: {
+  shop: Shop;
   workingTemplate: Template;
   workingImages: string[];
   editorMode: PreviewMode;
@@ -1397,6 +1433,7 @@ function EditorScreen({
   const { html, error: renderError } = useRenderedHtml(
     workingTemplate.source,
     orderId,
+    shop,
     workingImages,
   );
   const validation = validateTemplate(workingTemplate.source, shop, workingImages);
@@ -1522,6 +1559,7 @@ function EditorScreen({
 }
 
 function ReviewScreen({
+  shop,
   workingTemplate,
   workingImages,
   reviewMode,
@@ -1538,6 +1576,7 @@ function ReviewScreen({
   onTryAgain,
   onDiscard,
 }: {
+  shop: Shop;
   workingTemplate: Template;
   workingImages: string[];
   reviewMode: PreviewMode;
@@ -1554,8 +1593,8 @@ function ReviewScreen({
   onTryAgain: () => void;
   onDiscard: () => void;
 }) {
-  const original = useRenderedHtml(workingTemplate.source, orderId, workingImages);
-  const proposed = useRenderedHtml(proposal?.source ?? "", orderId, proposalImages);
+  const original = useRenderedHtml(workingTemplate.source, orderId, shop, workingImages);
+  const proposed = useRenderedHtml(proposal?.source ?? "", orderId, shop, proposalImages);
   const isReference = referenceImage !== undefined;
   const showLoading = isLoading || proposal === null;
 

@@ -9,6 +9,7 @@ export type SavedTemplate = {
   source: string;
   images: string[];
   savedAt: string;
+  shopId?: string;
 };
 
 function isSavedTemplate(value: unknown): value is SavedTemplate {
@@ -21,7 +22,8 @@ function isSavedTemplate(value: unknown): value is SavedTemplate {
     typeof v.source === "string" &&
     Array.isArray(v.images) &&
     v.images.every((n) => typeof n === "string") &&
-    typeof v.savedAt === "string"
+    typeof v.savedAt === "string" &&
+    (v.shopId === undefined || typeof v.shopId === "string")
   );
 }
 
@@ -87,6 +89,7 @@ export function createSavedTemplate(
   name: string,
   template: Template,
   images: string[],
+  shopId?: string,
 ): SavedTemplate {
   return {
     id: generateSavedId(),
@@ -95,6 +98,7 @@ export function createSavedTemplate(
     source: template.source,
     images: [...images],
     savedAt: new Date().toISOString(),
+    ...(shopId !== undefined ? { shopId } : {}),
   };
 }
 
@@ -110,6 +114,7 @@ export function updateSavedTemplate(
     source: template.source,
     images: [...images],
     savedAt: new Date().toISOString(),
+    ...(existing.shopId !== undefined ? { shopId: existing.shopId } : {}),
   };
 }
 

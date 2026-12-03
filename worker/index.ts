@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { shop } from "../src/core/data/shop";
+import { getShop } from "../src/core/data/shop";
 import { createEmberCaller } from "../src/core/ember";
 import { runEditTurn, runReferenceTurn, runVisualCheckTurn, type ChainInfo } from "../src/core/turn";
 import type { Template } from "../src/core/types";
@@ -123,6 +123,7 @@ type EditRequestBody = {
   tryAgain: boolean;
   images: string[];
   chain: ChainInfo | null;
+  shopId: string;
 };
 
 function parseChain(value: unknown): ChainInfo | null {
@@ -165,6 +166,7 @@ function parseEditBody(body: unknown): EditRequestBody | null {
     tryAgain: root.tryAgain === true,
     images,
     chain: parseChain(root.chain),
+    shopId: typeof root.shopId === "string" ? root.shopId : "",
   };
 }
 
@@ -173,6 +175,7 @@ type ReferenceRequestBody = {
   paper: "letter" | "4x6";
   message: string;
   tryAgain: boolean;
+  shopId: string;
 };
 
 const MAX_REFERENCE_MESSAGE_LENGTH = 1000;
@@ -192,6 +195,7 @@ function parseReferenceBody(body: unknown): ReferenceRequestBody | null {
     paper: root.paper as "letter" | "4x6",
     message,
     tryAgain: root.tryAgain === true,
+    shopId: typeof root.shopId === "string" ? root.shopId : "",
   };
 }
 
@@ -202,6 +206,7 @@ type VisualCheckRequestBody = {
   referenceImage: string;
   renderImage: string;
   message: string;
+  shopId: string;
 };
 
 function parseVisualCheckBody(body: unknown): VisualCheckRequestBody | null {
@@ -227,6 +232,7 @@ function parseVisualCheckBody(body: unknown): VisualCheckRequestBody | null {
     referenceImage: root.referenceImage,
     renderImage: root.renderImage,
     message,
+    shopId: typeof root.shopId === "string" ? root.shopId : "",
   };
 }
 
@@ -285,6 +291,10 @@ export default {
           { status: 400 },
         );
       }
+      const selectedShop = getShop(parsed.shopId);
+      if (!selectedShop) {
+        return Response.json({ error: "Unknown shop." }, { status: 400 });
+      }
 
       const caller = createEmberCaller(env.EMBER_BASE_URL!, env.EMBER_API_KEY!);
       const budget = {
@@ -293,7 +303,7 @@ export default {
       };
       const result = await runEditTurn({
         template: parsed.template,
-        shop,
+        shop: selectedShop,
         request: parsed.request,
         tryAgain: parsed.tryAgain,
         images: parsed.images,
@@ -346,6 +356,10 @@ export default {
         jsonBody = null;
       }
       const parsed = parseReferenceBody(jsonBody);
+      const selectedShop = parsed ? getShop(parsed.shopId) : undefined;
+      if (parsed && !selectedShop) {
+        return Response.json({ error: "Unknown shop." }, { status: 400 });
+      }
       if (parsed && parsed.message.length > MAX_REFERENCE_MESSAGE_LENGTH) {
         return Response.json(
           { error: "That message is a bit too long. Keep it under 1000 characters." },
@@ -365,7 +379,7 @@ export default {
         settle: (id: string, usd: number) => stub.settle(id, usd),
       };
       const result = await runReferenceTurn({
-        shop,
+        shop: selectedShop!,
         image: parsed.image,
         paper: parsed.paper,
         message: parsed.message,
@@ -424,6 +438,10 @@ export default {
           { status: 400 },
         );
       }
+      const selectedShop = getShop(parsed.shopId);
+      if (!selectedShop) {
+        return Response.json({ error: "Unknown shop." }, { status: 400 });
+      }
       if (
         parsed.message.length > MAX_REFERENCE_MESSAGE_LENGTH ||
         !isImageDataUrl(parsed.referenceImage) ||
@@ -447,7 +465,7 @@ export default {
         referenceImage: parsed.referenceImage,
         renderImage: parsed.renderImage,
         message: parsed.message,
-        shop,
+        shop: selectedShop,
         caller,
         budget,
         logError: (error) => console.error(error),
