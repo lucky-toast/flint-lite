@@ -42,14 +42,6 @@ type ChainInfo = { responseId: string; callId: string; tool: string; storedBytes
 
 type Review = { proposal: Template; summary: string; request: string; images: string[]; referenceImage?: string; referenceMessage?: string; chain?: ChainInfo | null };
 
-function shopDescription(s: Shop): string {
-  const platform = s.platform === "ebay" ? "eBay" : "Etsy";
-  if (s.id === "aurora-maple-works") return `Handmade goods on ${platform}`;
-  if (s.id === "peel-and-stick-studio") return `Stickers on ${platform}`;
-  if (s.id === "juniper-grove-coffee") return `Coffee on ${platform}`;
-  return `Goods on ${platform}`;
-}
-
 function readAccessCode(): string {
   const match = /#code=(.+)/.exec(window.location.hash);
   if (match) {
@@ -1100,11 +1092,7 @@ export function App() {
                   <span className="shop-card-name">{s.name}</span>
                 </span>
                 <span className="shop-card-foot">
-                  <span>{shopDescription(s)}</span>
-                  <span>({s.orders.length} sample orders)</span>
-                  <span className="shop-card-arrow" aria-hidden="true">
-                    &rarr;
-                  </span>
+                  <span>{s.orders.length} sample orders</span>
                 </span>
               </button>
             ))}

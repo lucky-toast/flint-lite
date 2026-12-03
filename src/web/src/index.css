@@ -263,7 +263,7 @@ body.page-scroll {
 /* ---------- pick a shop ---------- */
 
 .pick-shop {
-  max-width: 980px;
+  max-width: 1200px;
   width: 100%;
   margin: 0 auto;
   flex: 1;
@@ -303,7 +303,7 @@ body.page-scroll {
 }
 
 .shop-grid .shop-card {
-  flex: 1 1 260px;
+  flex: 1 1 320px;
   width: auto;
   min-width: 0;
   display: flex;
@@ -346,20 +346,21 @@ body.page-scroll {
 .shop-card-top {
   display: flex;
   align-items: center;
-  gap: 20px;
-  padding: 36px 32px;
+  gap: 16px;
+  padding: 28px;
 }
 
 .shop-card-logo {
-  width: 96px;
-  height: 96px;
+  width: 80px;
+  height: 80px;
   flex: 0 0 auto;
 }
 
 .shop-card-name {
   font-family: var(--serif);
   font-weight: 700;
-  font-size: 34px;
+  font-size: 28px;
+  min-width: 0;
   letter-spacing: -0.02em;
   line-height: 1.1;
 }
@@ -373,12 +374,6 @@ body.page-scroll {
   border-top: 2px solid var(--ink);
   padding: 14px 32px;
   font-size: 15px;
-}
-
-.shop-card-arrow {
-  margin-left: auto;
-  font-size: 22px;
-  font-weight: 700;
 }
 
 .pick-note {
