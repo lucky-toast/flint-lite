@@ -9,8 +9,8 @@
     "run_worker_first": ["/api/*"],
   },
   "vars": {
-    "LIVE_MODE": "off",
-    "EMBER_BASE_URL": "https://api.example.com",
+    "EMBER_BASE_URL": "https://api.meta.ai",
+    "LIVE_MODE": "on",
   },
   "durable_objects": {
     "bindings": [{ "name": "BUDGET", "class_name": "BudgetDO" }],
