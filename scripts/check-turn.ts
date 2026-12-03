@@ -1,5 +1,5 @@
 import { applyEdits } from "../src/core/applyEdits";
-import { shop } from "../src/core/data/shop";
+import { shop, shops } from "../src/core/data/shop";
 import { classicSource, templates } from "../src/core/data/templates";
 import {
   buildRequestBody,
@@ -836,6 +836,7 @@ const cases: TestCase[] = [
       if (second?.type === "message") {
         assertEqual(second.content, "Request: Remove it", "chained: Request text");
         assert(typeof second.content === "string" && !second.content.includes(template.source), "chained: template not resent");
+        assert(typeof second.content === "string" && !second.content.includes("Item options in this shop:"), "chained: options line not resent");
       }
     },
   },
@@ -879,6 +880,7 @@ const cases: TestCase[] = [
         assertEqual(typeof freshInput.content, "string", "400 fallback: fresh content string");
         if (typeof freshInput.content === "string") {
           assert(freshInput.content.includes(template.source), "400 fallback: template resent on fresh");
+          assert(freshInput.content.includes("Item options in this shop:"), "400 fallback: options line resent on fresh");
         }
       }
     },
@@ -1121,6 +1123,58 @@ const cases: TestCase[] = [
 
       const empty = applyEdits("abc", [{ find: "", replace: "x" }]);
       assert(!empty.ok, "applyEdits: empty find should fail");
+    },
+  },
+  {
+    name: "edit turn: item options line lists shop's real option names",
+    run: async () => {
+      const expectedByShop: Record<string, string> = {
+        "aurora-maple-works":
+          "Item options in this shop: Size (e.g. 12oz, One Size, Large), Color (e.g. Glazed Blue, Natural, Walnut)",
+        "peel-and-stick-studio":
+          "Item options in this shop: Size (e.g. 3in, 4x6in Sheet, Pack of 12), Finish (e.g. Matte, Glossy, Waterproof)",
+        "juniper-grove-coffee":
+          "Item options in this shop: Roast (e.g. Medium, Dark, Assorted), Size (e.g. 12oz, 4x12oz)",
+      };
+      assertEqual(shops.length, 3, "item options: expected three shops");
+      for (const shop of shops) {
+        const { caller, requests } = scriptedCaller([
+          functionCallResponse(
+            "edit_template",
+            { edits: [{ find: "Thank you", replace: "Thanks" }], summary: "ok" },
+            `resp-options-${shop.id}`,
+          ),
+        ]);
+        const budget = new MemoryBudget();
+        const result = await runEditTurn({
+          template,
+          shop,
+          request: "Warm it up",
+          caller,
+          budget,
+        });
+        assertEqual(result.kind, "template", `item options ${shop.id}: expected template`);
+        const firstInput = requests[0]?.input[0];
+        assert(firstInput?.type === "message", `item options ${shop.id}: first input is message`);
+        if (firstInput?.type === "message" && typeof firstInput.content === "string") {
+          const content = firstInput.content;
+          const expected = expectedByShop[shop.id];
+          assert(expected !== undefined, `item options ${shop.id}: no expectation`);
+          assert(
+            content.includes(expected!),
+            `item options ${shop.id}: expected line "${expected}" in message (got ${JSON.stringify(content.slice(0, 300))})`,
+          );
+          const paperIndex = content.indexOf(`Paper: ${template.paper}`);
+          const optionsIndex = content.indexOf("Item options in this shop:");
+          const sourceIndex = content.indexOf("Template source:");
+          assert(
+            paperIndex !== -1 && optionsIndex > paperIndex && sourceIndex > optionsIndex,
+            `item options ${shop.id}: line sits after paper and before template source`,
+          );
+        } else {
+          throw new Error(`item options ${shop.id}: first message content should be a string`);
+        }
+      }
     },
   },
 ];

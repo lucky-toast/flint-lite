@@ -128,7 +128,7 @@ export async function runEditTurn(args: {
       items.push(userMessage(`Request: ${request}`));
       return items;
     }
-    return [userMessage(firstAttemptContent(template, request, tryAgain))];
+    return [userMessage(firstAttemptContent(template, request, tryAgain, shop))];
   };
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -590,18 +590,49 @@ function feedback(error: string): string {
   return VALIDATION_ERROR_FEEDBACK.split("{error}").join(error);
 }
 
+function itemOptionsLine(shop: Shop): string {
+  const names: string[] = [];
+  const valuesByName = new Map<string, string[]>();
+  const seenValues = new Map<string, Set<string>>();
+  for (const order of shop.orders) {
+    for (const lineItem of order.lineItems) {
+      for (const [name, value] of Object.entries(lineItem.options)) {
+        if (!valuesByName.has(name)) {
+          valuesByName.set(name, []);
+          seenValues.set(name, new Set<string>());
+          names.push(name);
+        }
+        const seen = seenValues.get(name)!;
+        if (!seen.has(value)) {
+          seen.add(value);
+          valuesByName.get(name)!.push(value);
+        }
+      }
+    }
+  }
+  if (names.length === 0) return "";
+  const parts = names.map((name) => {
+    const examples = valuesByName.get(name)!.slice(0, 3).join(", ");
+    return `${name} (e.g. ${examples})`;
+  });
+  return `Item options in this shop: ${parts.join(", ")}`;
+}
+
 function firstAttemptContent(
   template: Template,
   request: string,
   tryAgain: boolean,
+  shop: Shop,
 ): string {
-  const parts = [
-    `Paper: ${template.paper}`,
+  const parts = [`Paper: ${template.paper}`];
+  const optionsLine = itemOptionsLine(shop);
+  if (optionsLine) parts.push(optionsLine);
+  parts.push(
     "Template source:",
     template.source,
     "User request:",
     request,
-  ];
+  );
   if (tryAgain) parts.push(EDIT_RETRY_HINT);
   return parts.join("\n");
 }
