@@ -6,7 +6,7 @@ Sellers can customize a built-in template or start from a sketch or a screenshot
 
 **Try it:** https://flint-lite.amarizoft.dev, with three demo shops: Aurora Maple Works, Peel & Stick Studio, and Juniper Grove Coffee Co. An access code is needed to hit the API.
 
-**Demo video:** __coming soon__
+**Demo video:** [Flint Lite Demo | 2026 Muse Ember Hackathon](https://youtu.be/-XgkIwr7Q1c) 
 
 Built for the 2026 Muse Ember Hackathon.
 
