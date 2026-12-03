@@ -1,0 +1,163 @@
+{
+  "mode": "live",
+  "runs": 44,
+  "buildRuns": 50,
+  "junkRuns": 4,
+  "only": "all",
+  "dryRun": false,
+  "concurrency": 6,
+  "spendCap": 1.5,
+  "tryAgain": true,
+  "tokens": {
+    "MAX_OUTPUT_TOKENS": 4000,
+    "REFERENCE_MAX_OUTPUT_TOKENS": 12000,
+    "VISUAL_CHECK_MAX_OUTPUT_TOKENS": 8000
+  },
+  "sequences": [
+    {
+      "id": "P1-demo",
+      "template": "label-4x6",
+      "steps": [
+        "Sort items by SKU so they match my shelves.",
+        "Show a separate items table for each Color, with the Color name as a heading."
+      ]
+    },
+    {
+      "id": "P2-sorting",
+      "template": "label-4x6",
+      "steps": [
+        "Sort the items by quantity, highest first.",
+        "Sort the items by quantity, highest first, and when two items have the same quantity, sort them by SKU, A to Z.",
+        "Make each item's name bold."
+      ]
+    },
+    {
+      "id": "P3-columns",
+      "template": "label-4x6",
+      "steps": [
+        "Remove the 'THANK YOU' footer at the bottom.",
+        "Under each item name, show only the Color option, not the Size.",
+        "Make the order number 48px."
+      ]
+    },
+    {
+      "id": "P4-grouping",
+      "template": "label-4x6",
+      "steps": [
+        "Show a separate items table for each Color, with the Color name as a heading above it.",
+        "Sort the Color tables in reverse alphabetical order by Color name, Z to A.",
+        "Under each Color table, add a line 'Pieces: N' with the sum of quantities in that table."
+      ]
+    },
+    {
+      "id": "C1-gift",
+      "template": "classic",
+      "steps": [
+        "On gift orders, hide every price and the totals section. Keep them on all other orders.",
+        "On gift orders, show the gift message in a bordered box below the items table.",
+        "On gift orders, hide the SKU line under each item name."
+      ]
+    },
+    {
+      "id": "C2-rules",
+      "template": "classic",
+      "steps": [
+        "When the order subtotal is over $200, add a last row to the items table that says 'Free mini gift included'.",
+        "Change the 'Free mini gift included' row so it shows on orders with a subtotal over $100 instead of over $200.",
+        "Make the 'Free mini gift included' row bold."
+      ]
+    },
+    {
+      "id": "C3-header",
+      "template": "classic",
+      "steps": [
+        "Make the logo 120px tall.",
+        "Add an eco-friendly badge image to the right of the logo, 60px tall.",
+        "At the very bottom of the slip, add the text 'Thank you for supporting a small business!'"
+      ]
+    },
+    {
+      "id": "C4-columns",
+      "template": "classic",
+      "steps": [
+        "Show Color and Size as their own columns right after the Item column, and remove the options line under the item name.",
+        "Remove the SKU line under each item name.",
+        "Rename the 'Qty' column header to 'Quantity'."
+      ]
+    }
+  ],
+  "adjustments": [
+    {
+      "sequence": "P3-columns",
+      "step": 1,
+      "before": "Remove the SKU column.",
+      "after": "Remove the 'THANK YOU' footer at the bottom.",
+      "reason": "The 4x6 template is a list with no SKU display and no columns, so there is no SKU column to remove; removing the THANK YOU footer is a real Easy change that does not touch the item options (the earlier 'Remove the Size option' wording made step 2 a no-op)."
+    },
+    {
+      "sequence": "C1-gift",
+      "step": 3,
+      "before": "On gift orders, hide the SKU column.",
+      "after": "On gift orders, hide the SKU line under each item name.",
+      "reason": "Classic shows SKU as a line under the item name, not as a column."
+    },
+    {
+      "sequence": "C4-columns",
+      "step": 2,
+      "before": "Remove the SKU column.",
+      "after": "Remove the SKU line under each item name.",
+      "reason": "Classic shows SKU as a line under the item name, not as a column."
+    },
+    {
+      "sequence": "C1-gift",
+      "step": 2,
+      "before": "On gift orders, show the gift message in a bordered box below the items table.",
+      "after": "On gift orders, show the gift message in a bordered box below the items table.",
+      "reason": "Kept verbatim: the Classic gift box already exists but sits above the items table, so moving it below is still a real change."
+    },
+    {
+      "sequence": "P2-sorting",
+      "step": 2,
+      "before": "When two items have the same quantity, sort them by SKU, A to Z.",
+      "after": "Sort the items by quantity, highest first, and when two items have the same quantity, sort them by SKU, A to Z.",
+      "reason": "Self-contained: each step is a fresh conversation, so the by-quantity sort from step 1 is restated instead of assumed."
+    },
+    {
+      "sequence": "C2-rules",
+      "step": 2,
+      "before": "Change that rule to orders with a subtotal over $100.",
+      "after": "Change the 'Free mini gift included' row so it shows on orders with a subtotal over $100 instead of over $200.",
+      "reason": "Self-contained: each step is a fresh conversation, so 'that rule' (step 1's request, which Flint cannot see) is replaced by naming the row and both thresholds. Note: order subtotals are $78, $70, $236, so both $200 and $100 isolate the same order; the check verifies the over-$100 rule as written."
+    },
+    {
+      "sequence": "C2-rules",
+      "step": 3,
+      "before": "Make that row bold.",
+      "after": "Make the 'Free mini gift included' row bold.",
+      "reason": "Self-contained: each step is a fresh conversation, so 'that row' (added in step 1, which Flint cannot see) is named explicitly."
+    }
+  ],
+  "inputs": {
+    "references": [
+      "design.png",
+      "sketch.jpg"
+    ],
+    "junk": [
+      "bad-blank-black.png",
+      "bad-blank-color.png",
+      "bad-blank-gradient.png",
+      "bad-blank-noise.png",
+      "bad-blank-paper.png",
+      "bad-blank-solid.png",
+      "bad-blank-texture.png",
+      "bad-blank-white.png",
+      "bad-blurry.png",
+      "bad-photo-1.JPG",
+      "bad-photo-2.JPG",
+      "bad-photo.jpg",
+      "bad-screenshot-1.JPG",
+      "bad-screenshot-2.JPG",
+      "bad-website.JPG"
+    ]
+  }
+}
