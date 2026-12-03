@@ -9,6 +9,7 @@ import {
   type EmberCallerRequest,
   type EmberResponse,
 } from "../src/core/ember";
+import { validateTemplate } from "../src/core/liquid";
 import { EDIT_INSTRUCTIONS } from "../src/core/prompts";
 import {
   runEditTurn,
@@ -939,6 +940,154 @@ const cases: TestCase[] = [
       assertEqual(result.chain.callId, "call-clarify", "chain clarify: callId");
       assertEqual(result.chain.tool, "ask_clarification", "chain clarify: tool");
       assert(result.chain.storedBytes > 0, "chain clarify: storedBytes positive");
+    },
+  },
+  {
+    name: "filter in for tag is rejected with actionable message",
+    run: () => {
+      const badSource = classicSource.replace(
+        "{% for item in order.lineItems %}",
+        "{% for item in order.lineItems | sort: 'sku' | reverse %}",
+      );
+      assert(
+        badSource.includes("{% for item in order.lineItems | sort: 'sku' | reverse %}"),
+        "filtered for: fixture should contain the filtered for tag",
+      );
+      const result = validateTemplate(badSource, shop);
+      assert(!result.ok, "filtered for: template should be rejected");
+      if (!result.ok) {
+        assert(
+          result.error.includes('"{% for item in order.lineItems | sort: \'sku\' | reverse %}"'),
+          `filtered for: error should quote the offending tag (got ${result.error})`,
+        );
+        assert(
+          result.error.includes("Filters inside a for tag are ignored by this Liquid engine"),
+          "filtered for: error should explain filters are ignored",
+        );
+        assert(
+          result.error.includes("{% assign items = order.lineItems | sort: 'sku' %}"),
+          "filtered for: error should suggest the assign form",
+        );
+        assert(
+          result.error.includes("{% for item in items %}"),
+          "filtered for: error should suggest looping over the assigned list",
+        );
+      }
+    },
+  },
+  {
+    name: "whitespace-control filtered for tag is rejected",
+    run: () => {
+      const badSource = classicSource.replace(
+        "{% for item in order.lineItems %}",
+        "{%- for item in order.lineItems | sort: 'sku' -%}",
+      );
+      const result = validateTemplate(badSource, shop);
+      assert(!result.ok, "whitespace-control filtered for: template should be rejected");
+      if (!result.ok) {
+        assert(
+          result.error.includes("{%- for item in order.lineItems | sort: 'sku' -%}"),
+          "whitespace-control filtered for: error should quote the offending tag",
+        );
+      }
+      const tablerowSource = classicSource.replace(
+        "{% for item in order.lineItems %}",
+        "{% tablerow item in order.lineItems | sort: 'sku' %}",
+      );
+      const tablerowResult = validateTemplate(tablerowSource, shop);
+      assert(!tablerowResult.ok, "filtered tablerow: template should be rejected");
+      if (!tablerowResult.ok) {
+        assert(
+          tablerowResult.error.includes("Filters inside a tablerow tag are ignored"),
+          "filtered tablerow: error should name the tablerow tag",
+        );
+      }
+    },
+  },
+  {
+    name: "assign-then-loop form passes validation",
+    run: () => {
+      const goodSource = classicSource.replace(
+        "{% for item in order.lineItems %}",
+        "{% assign items = order.lineItems | sort: 'sku' | reverse %}{% for item in items %}",
+      );
+      assert(
+        goodSource.includes("{% assign items = order.lineItems | sort: 'sku' | reverse %}{% for item in items %}"),
+        "assign form: fixture should contain the assign-then-loop form",
+      );
+      const result = validateTemplate(goodSource, shop);
+      assert(result.ok, "assign form: template should validate");
+    },
+  },
+  {
+    name: "edit turn: filtered for rejected, assign retry succeeds on 2nd attempt",
+    run: async () => {
+      const { caller, requests } = scriptedCaller([
+        functionCallResponse(
+          "edit_template",
+          {
+            edits: [
+              {
+                find: "{% for item in order.lineItems %}",
+                replace: "{% for item in order.lineItems | sort: 'sku' %}",
+              },
+            ],
+            summary: "filtered for",
+          },
+          "resp-filter-bad",
+          "call-filter-bad",
+        ),
+        functionCallResponse(
+          "edit_template",
+          {
+            edits: [
+              {
+                find: "{% for item in order.lineItems %}",
+                replace:
+                  "{% assign items = order.lineItems | sort: 'sku' %}{% for item in items %}",
+              },
+            ],
+            summary: "assign then loop",
+          },
+          "resp-filter-good",
+          "call-filter-good",
+        ),
+      ]);
+      const budget = new MemoryBudget();
+      const result = await runEditTurn({
+        template,
+        shop,
+        request: "Sort the items by SKU",
+        caller,
+        budget,
+      });
+      const { source } = await expectTemplateResult(result, "filtered for retry");
+      assert(
+        source.includes("{% assign items = order.lineItems | sort: 'sku' %}{% for item in items %}"),
+        "filtered for retry: assign form applied on second attempt",
+      );
+      assertEqual(requests.length, 2, "filtered for retry: two model calls");
+      assertEqual(
+        requests[1]?.previousResponseId,
+        "resp-filter-bad",
+        "filtered for retry: second call chains previous_response_id",
+      );
+      const feedbackInput = requests[1]?.input[0];
+      assert(
+        feedbackInput?.type === "function_call_output",
+        "filtered for retry: second call sends a function_call_output",
+      );
+      if (feedbackInput?.type === "function_call_output") {
+        assert(
+          feedbackInput.output.includes("Filters inside a for tag are ignored"),
+          "filtered for retry: feedback explains filters are ignored",
+        );
+        assert(
+          feedbackInput.output.includes('"{% for item in order.lineItems | sort: \'sku\' %}"'),
+          "filtered for retry: feedback quotes the offending tag",
+        );
+      }
+      assertEqual(budget.settleCount, 2, "filtered for retry: budget settled on both attempts");
     },
   },
   {

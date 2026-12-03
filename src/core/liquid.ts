@@ -53,11 +53,88 @@ export async function renderTemplate(
 
 export type ValidationResult = { ok: true } | { ok: false; error: string };
 
+/** Find a `for`/`tablerow` tag whose collection uses a filter (a `|` after
+ * `in`, outside quotes). Returns the full offending tag. */
+function findFilteredLoopTag(source: string): { tag: string; kind: string } | null {
+  // Content of {% raw %} / {% comment %} blocks is literal, not code.
+  const code = source
+    .replace(/\{%-?\s*raw\b[\s\S]*?\{%-?\s*endraw\s*-?%\}/g, "")
+    .replace(/\{%-?\s*comment\b[\s\S]*?\{%-?\s*endcomment\s*-?%\}/g, "");
+  const tagPattern = /\{%-?\s*(for|tablerow)\b([\s\S]*?)-?%\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = tagPattern.exec(code)) !== null) {
+    const tag = match[0];
+    const kind = match[1]!;
+    const inner = match[2]!;
+    const inMatch = findWordOutsideQuotes(inner, "in");
+    if (inMatch === null) continue;
+    const afterIn = inner.slice(inMatch + 2);
+    if (hasPipeOutsideQuotes(afterIn)) {
+      return { tag, kind };
+    }
+  }
+  return null;
+}
+
+function findWordOutsideQuotes(text: string, word: string): number | null {
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (
+      text.startsWith(word, i) &&
+      !/[A-Za-z0-9_]/.test(text[i - 1] ?? " ") &&
+      !/[A-Za-z0-9_]/.test(text[i + word.length] ?? " ")
+    ) {
+      return i;
+    }
+  }
+  return null;
+}
+
+function hasPipeOutsideQuotes(text: string): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "|") return true;
+  }
+  return false;
+}
+
 export function validateTemplate(
   source: string,
   shop: Shop,
   extraImageNames: string[] = [],
 ): ValidationResult {
+  const filteredLoop = findFilteredLoopTag(source);
+  if (filteredLoop !== null) {
+    const { tag, kind } = filteredLoop;
+    const isFor = kind === "for";
+    const assignExample = "{% assign items = order.lineItems | sort: 'sku' %}";
+    const loopExample = isFor
+      ? "{% for item in items %}"
+      : "{% tablerow item in items %}";
+    return {
+      ok: false,
+      error: `Filters inside a ${kind} tag are ignored by this Liquid engine, so "${tag}" does not sort. Assign the filtered list first, e.g. ${assignExample}, then loop over it: ${loopExample}.`,
+    };
+  }
+
   const engine = createLiquidEngine();
 
   let tpl;
